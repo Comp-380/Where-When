@@ -11,6 +11,7 @@ const state = {
   selectedMemberIds: new Set(),
   currentGroupPolls: {},
   currentGroupPollOptions: [],
+  lastMapPlot: null,
 };
 
 // DOM Elements
@@ -869,6 +870,7 @@ btnLogout.addEventListener("click", () => {
   disconnectGroupWebSocket();
   state.token = null;
   state.currentUser = null;
+  state.lastMapPlot = null;
   localStorage.removeItem("token");
   dashboardSection.classList.add("hidden");
   authSection.classList.remove("hidden");
@@ -892,10 +894,104 @@ function setButtonLoading(button, isLoading) {
   }
 }
 
+function cleanLocalityNameClient(rawLoc) {
+  if (!rawLoc) return "";
+  let loc = String(rawLoc).trim();
+  loc = loc.replace(
+    /\s*(Neighborhood Council District|Neighborhood Council|Area Planning Commission|Community Plan Area|District)\s*$/i,
+    ""
+  ).trim();
+  loc = loc.replace(
+    /^(Northridge|Van Nuys|Chatsworth|Reseda|Granada Hills|Tarzana|Encino|Woodland Hills|Canoga Park|Sherman Oaks|Studio City|North Hollywood|Burbank|Glendale|Pasadena)\s+(North|South|East|West|Central)$/i,
+    "$1"
+  ).trim();
+  return loc;
+}
+
+function formatCleanAddressClient(rawAddr, venueName = "") {
+  if (!rawAddr) return "";
+  let parts = String(rawAddr).split(",").map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return "";
+
+  if (venueName && parts[0].toLowerCase() === venueName.trim().toLowerCase()) {
+    parts = parts.slice(1);
+  } else if (parts.length > 2 && !/^\d/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+    parts = parts.slice(1);
+  }
+
+  const filtered = parts.filter(
+    (p) =>
+      !/county$/i.test(p) &&
+      !/(area planning commission|community plan area)/i.test(p) &&
+      !/^(united states|united states of america|usa|us)$/i.test(p)
+  );
+  if (filtered.length === 0) return "";
+
+  let street = filtered[0];
+  let rest = filtered.slice(1);
+  if (/^\d+$/.test(filtered[0]) && filtered.length > 1) {
+    street = `${filtered[0]} ${filtered[1]}`;
+    rest = filtered.slice(2);
+  }
+
+  const zip = rest.find((p) => /^\d{5}(-\d{4})?$/.test(p)) || "";
+  const stateMap = {
+    Alabama: "AL", Alaska: "AK", Arizona: "AZ", Arkansas: "AR", California: "CA",
+    Colorado: "CO", Connecticut: "CT", Delaware: "DE", Florida: "FL", Georgia: "GA",
+    Hawaii: "HI", Idaho: "ID", Illinois: "IL", Indiana: "IN", Iowa: "IA",
+    Kansas: "KS", Kentucky: "KY", Louisiana: "LA", Maine: "ME", Maryland: "MD",
+    Massachusetts: "MA", Michigan: "MI", Minnesota: "MN", Missouri: "MO", Montana: "MT",
+    Nebraska: "NE", Nevada: "NV", "New Hampshire": "NH", "New Jersey": "NJ",
+    "New Mexico": "NM", "New York": "NY", "North Carolina": "NC", "North Dakota": "ND",
+    Ohio: "OH", Oklahoma: "OK", Oregon: "OR", Pennsylvania: "PA", "Rhode Island": "RI",
+    "South Carolina": "SC", "South Dakota": "SD", Tennessee: "TN", Texas: "TX",
+    Utah: "UT", Vermont: "VT", Virginia: "VA", Washington: "WA", "West Virginia": "WV",
+    Wisconsin: "WI", Wyoming: "WY", "District of Columbia": "DC"
+  };
+
+  let stateCode = "";
+  for (const p of rest) {
+    if (stateMap[p]) {
+      stateCode = stateMap[p];
+      break;
+    }
+    if (Object.values(stateMap).includes(p.toUpperCase())) {
+      stateCode = p.toUpperCase();
+      break;
+    }
+  }
+
+  const nonMeta = rest
+    .filter((p) => p !== zip && !stateMap[p] && !Object.values(stateMap).includes(p.toUpperCase()))
+    .map((p) => cleanLocalityNameClient(p))
+    .filter(Boolean);
+
+  const city = nonMeta.length > 0 ? nonMeta[0] : "";
+
+  const out = [street];
+  if (city) out.push(city);
+  if (stateCode && zip) out.push(`${stateCode} ${zip}`);
+  else if (stateCode) out.push(stateCode);
+  else if (zip) out.push(zip);
+
+  return out.join(", ");
+}
+
+// Helper: Escape string safely for use inside single-quoted JS inside HTML onclick="..." attributes
+function escapeJsAttr(str) {
+  if (!str) return "";
+  const jsEscaped = String(str)
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n");
+  return escapeHtml(jsEscaped);
+}
+
 // Helper: HTML Escaping
 function escapeHtml(str) {
   if (!str) return "";
-  return str
+  return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -1368,7 +1464,7 @@ function renderUserGroups() {
               Availability &rarr;
             </button>
             ${!isOwner ? `
-              <button type="button" class="btn-secondary" onclick="leaveGroup(${g.id}, '${escapeHtml(g.name).replace(/'/g, "\\'")}')" style="padding: 0.25rem 0.55rem; font-size: 0.72rem; color: #f87171; border-color: rgba(248, 113, 113, 0.3); cursor: pointer;" title="Leave this group">
+              <button type="button" class="btn-secondary" onclick="leaveGroup(${g.id}, '${escapeJsAttr(g.name)}')" style="padding: 0.25rem 0.55rem; font-size: 0.72rem; color: #f87171; border-color: rgba(248, 113, 113, 0.3); cursor: pointer;" title="Leave this group">
                 Leave
               </button>
             ` : ""}
@@ -1561,12 +1657,19 @@ function updateAvailGroupSection() {
 function selectGroupInAvailability(groupId, shouldScroll = false) {
   const group = state.userGroups.find((g) => g.id === groupId);
   if (!group) return;
+  const isSwitchingGroup = !state.selectedGroup || state.selectedGroup.id !== groupId;
   state.selectedGroup = group;
+  if (isSwitchingGroup) {
+    state.lastMapPlot = null;
+    state.activeRecCategory = "food";
+    if (recMarkersLayer) recMarkersLayer.clearLayers();
+    updateMapCategoryTabsUI("food", "Select a category or click \"Find Activities & Food\" on a slot");
+  }
   if (availGroupSelect) availGroupSelect.value = String(groupId);
   if (groupAvailEmptyState) groupAvailEmptyState.classList.add("hidden");
   if (groupAvailNoSelection) groupAvailNoSelection.classList.add("hidden");
   if (groupAvailContent) groupAvailContent.classList.remove("hidden");
-  initOrRefreshGroupMap()
+  initOrRefreshGroupMap();
   if (availGroupName) availGroupName.textContent = group.name;
   if (availGroupDesc) availGroupDesc.textContent = group.description || "No description provided.";
   const isOwner = state.currentUser && group.owner_id === state.currentUser.id;
@@ -1828,7 +1931,6 @@ function disconnectGroupWebSocket() {
 function renderPollHtml(poll, isLeader, groupId) {
   if (!poll || poll.is_deleted) return "";
   
-  // Filter poll options so the poll card ONLY displays Yes, No, and custom poll options added by the group leader
   const groupCustomTexts = new Set(
     (state.currentGroupPollOptions || []).map((o) => o.text.trim().toLowerCase())
   );
@@ -1867,9 +1969,6 @@ function renderPollHtml(poll, isLeader, groupId) {
     ? `<button type="button" class="btn-del-poll" onclick="deleteHangoutPoll(${groupId}, ${poll.id}, '${poll.date}', '${poll.start_time}', '${poll.end_time}')" title="Delete Poll">Delete Poll</button>`
     : "";
 
-  // Determine Current Place:
-  // Derived from user votes on places in the "Find Activities & Food" menu.
-  // Falls back to "Not Yet Decided" if no votes yet.
   let currentPlaceText = poll.current_place || "Not Yet Decided";
   if (poll.place_votes && poll.place_votes.length > 0) {
     let maxVotes = 0;
@@ -1929,23 +2028,27 @@ function updatePollCardDOM(poll) {
       state.selectedGroup.owner_id === state.currentUser.id
     );
     pollWrapper.innerHTML = renderPollHtml(poll, isLeader, poll.group_id);
-    return;
+  } else {
+    const pollSection = document.getElementById(`poll-section-${poll.id}`);
+    if (pollSection) {
+      const isLeader = Boolean(
+        state.selectedGroup &&
+        state.currentUser &&
+        state.selectedGroup.owner_id === state.currentUser.id
+      );
+      const tempDiv = document.createElement("div");
+      tempDiv.innerHTML = renderPollHtml(poll, isLeader, poll.group_id);
+      const newSection = tempDiv.querySelector(".poll-section");
+      if (newSection) {
+        pollSection.replaceWith(newSection);
+      }
+    }
   }
 
-  // Fallback to legacy poll-section selector if wrapper not found
-  const pollSection = document.getElementById(`poll-section-${poll.id}`);
-  if (pollSection) {
-    const isLeader = Boolean(
-      state.selectedGroup &&
-      state.currentUser &&
-      state.selectedGroup.owner_id === state.currentUser.id
-    );
-    const tempDiv = document.createElement("div");
-    tempDiv.innerHTML = renderPollHtml(poll, isLeader, poll.group_id);
-    const newSection = tempDiv.querySelector(".poll-section");
-    if (newSection) {
-      pollSection.replaceWith(newSection);
-    }
+  // Re-sync interactive map pins & popups if this poll is currently plotted
+  if (state.lastMapPlot && state.lastMapPlot.pollId === poll.id) {
+    const { items, midLat, midLon, groupId, pollId } = state.lastMapPlot;
+    plotRecommendationsOnMap(items, midLat, midLon, groupId, pollId, false);
   }
 }
 
@@ -2565,7 +2668,7 @@ if (joinGroupForm) {
       joinGroupForm.reset();
       await loadUserGroups();
       switchDashboardTab("panel-groups");
-      openGroupDetail(data.group_id);
+      openGroupDetail(data.group_id || data.id);
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -2759,11 +2862,9 @@ function renderRecommendationsList(data) {
   if (recLoadingSpinner) recLoadingSpinner.classList.add("hidden");
   if (!recCardsList) return;
 
-  // Midpoint display
-  if (recMidpointText && data.midpoint) {
-    recMidpointText.textContent = `Group Midpoint: ${data.midpoint.lat.toFixed(4)}, ${data.midpoint.lon.toFixed(4)}`;
-  } else if (recMidpointText) {
-    recMidpointText.textContent = data.midpoint_address || "Calculated from members";
+  // Midpoint display (standard street/city address format)
+  if (recMidpointText) {
+    recMidpointText.textContent = formatCleanAddressClient(data.midpoint_address) || "Group Center Area";
   }
 
   // Missing address warning
@@ -2843,7 +2944,6 @@ function renderRecommendationsList(data) {
   } else if (sortBy === "budget") {
     items.sort((a, b) => ((a.price_tier ?? 2) - (b.price_tier ?? 2)) || a.avg_distance_miles - b.avg_distance_miles);
   } else {
-    // "recommended" default: respect limits first, then top ratings, then lowest distance
     items.sort((a, b) => {
       if (a.all_within_limit !== b.all_within_limit) {
         return a.all_within_limit ? -1 : 1;
@@ -2853,6 +2953,13 @@ function renderRecommendationsList(data) {
       return a.avg_distance_miles - b.avg_distance_miles;
     });
   }
+
+  // Plot filtered recommendations + group midpoint onto the interactive Leaflet map
+  const effectiveGroupId = data.group_id || (state.activeRecPoll ? state.activeRecPoll.groupId : null);
+  const effectivePollId = data.poll_id || (state.activeRecPoll ? state.activeRecPoll.pollId : null);
+  const catLabel = (data.category || state.activeRecCategory) === "entertainment" ? "Entertainment & Events" : "Food & Dining";
+  updateMapCategoryTabsUI(data.category || state.activeRecCategory || "food", `Showing ${items.length} ${catLabel} pins`);
+  plotRecommendationsOnMap(items, data.midpoint_lat, data.midpoint_lon, effectiveGroupId, effectivePollId, true, data.midpoint_address);
 
   if (recItemsCount) {
     recItemsCount.textContent = `${items.length} of ${rawItems.length} options match filters`;
@@ -2969,7 +3076,7 @@ function renderRecommendationsList(data) {
           </div>
           <div class="rec-info-row">
             <span class="rec-info-label">Address</span>
-            <span class="rec-info-val">${escapeHtml(item.address || "Address on map")}</span>
+            <span class="rec-info-val">${escapeHtml(formatCleanAddressClient(item.address, item.title) || "Address on map")}</span>
           </div>
           <div class="rec-info-row">
             <span class="rec-info-label">Phone Number</span>
@@ -3036,13 +3143,17 @@ function renderRecommendationsList(data) {
       <button
         type="button"
         class="btn-place-vote ${hasVoted ? 'voted' : ''}"
-        onclick="castPlaceVote(${data.group_id}, ${data.poll_id}, '${escapeHtml(item.title).replace(/'/g, "\\'")}')"
+        onclick="castPlaceVote(${data.group_id}, ${data.poll_id}, '${escapeJsAttr(item.title)}')"
         title="${voteBtnTitle}"
       >
         <span>${hasVoted ? '✓ Voted Yes' : '👍 Vote Yes'}</span>
         <span class="place-vote-count-badge">${voteCount}</span>
       </button>
     `;
+
+    const pinOnMapBtn = (item.lat != null && item.lon != null)
+      ? `<button type="button" class="btn-rec-drawer-toggle" onclick="focusRecommendationOnMap(${item.lat}, ${item.lon}, '${escapeJsAttr(item.title)}')">📍 Pin on Map</button>`
+      : "";
 
     return `
       <div class="rec-card">
@@ -3069,7 +3180,7 @@ function renderRecommendationsList(data) {
         ${item.description ? `<p class="rec-description-text">${escapeHtml(item.description)}</p>` : ""}
 
         <p style="font-size: 0.75rem; color: var(--text-muted); margin: 0 0 0.5rem 0;">
-          📍 ${escapeHtml(item.address)}
+          📍 ${escapeHtml(formatCleanAddressClient(item.address, item.title))}
         </p>
 
         <!-- Activity Action Buttons -->
@@ -3080,6 +3191,7 @@ function renderRecommendationsList(data) {
           <button type="button" class="btn-rec-drawer-toggle" onclick="toggleRecDrawer('${reviewsDrawerId}', this)">
             💬 Reviews (${reviewsList.length})
           </button>
+          ${pinOnMapBtn}
           ${item.maps_url ? `<a href="${escapeHtml(item.maps_url)}" target="_blank" rel="noopener noreferrer" class="btn-rec-drawer-toggle" style="text-decoration: none;">🗺️ Open Map</a>` : ""}
           ${item.website_url ? `<a href="${escapeHtml(item.website_url)}" target="_blank" rel="noopener noreferrer" class="btn-rec-drawer-toggle" style="text-decoration: none;">🌐 Website</a>` : ""}
         </div>
@@ -3172,13 +3284,14 @@ window.suggestRecommendationToLeader = function (itemTitle) {
 // ==================== INTERACTIVE GROUP MAP ====================
 let groupMap = null;
 let meetupPinMarker = null;
+let recMarkersLayer = null;
+let recMarkerByTitle = {};
 
 function initOrRefreshGroupMap() {
   const mapEl = document.getElementById("group-interactive-map");
   if (!mapEl || typeof L === "undefined") return;
 
   if (!groupMap) {
-    // Centered on Northridge / LA
     groupMap = L.map("group-interactive-map").setView([34.2381, -118.5277], 11);
 
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -3186,10 +3299,25 @@ function initOrRefreshGroupMap() {
       maxZoom: 19,
     }).addTo(groupMap);
 
-    // Drop a pin when clicking the map
-    groupMap.on("click", (e) => {
+    recMarkersLayer = L.layerGroup().addTo(groupMap);
+
+    groupMap.on("click", async (e) => {
       const { lat, lng } = e.latlng;
-      setMeetupPin(lat, lng, `<strong>Meetup Pin</strong><br><small>${lat.toFixed(4)}, ${lng.toFixed(4)}</small>`);
+      setMeetupPin(lat, lng, `<strong>Meetup Pin</strong><br><small>Looking up address...</small>`);
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`);
+        if (res.ok) {
+          const geo = await res.json();
+          const a = geo.address || {};
+          const street = [a.house_number, a.road].filter(Boolean).join(" ");
+          const city = cleanLocalityNameClient(a.suburb || a.neighbourhood || a.town || a.village || a.city || "");
+          const raw = [street, city, a.state, a.postcode].filter(Boolean).join(", ") || geo.display_name || "Selected Location";
+          const cleanAddr = formatCleanAddressClient(raw);
+          setMeetupPin(lat, lng, `<strong>Meetup Pin</strong><br><small>${escapeHtml(cleanAddr)}</small>`);
+          return;
+        }
+      } catch (_) {}
+      setMeetupPin(lat, lng, `<strong>Meetup Pin</strong><br><small>Pinned Location</small>`);
     });
 
     const btnCenterMe = document.getElementById("btn-center-my-location");
@@ -3211,7 +3339,6 @@ function initOrRefreshGroupMap() {
     }
   }
 
-  // Fixes gray/cut-off tiles when unhiding the tab
   setTimeout(() => {
     groupMap.invalidateSize();
   }, 150);
@@ -3225,6 +3352,7 @@ function setMeetupPin(lat, lng, labelHtml) {
     meetupPinMarker = L.marker([lat, lng]).addTo(groupMap).bindPopup(labelHtml).openPopup();
   }
 }
+
 // Google OAuth & Calendar Sync Handlers
 function startGoogleLogin() {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -3439,6 +3567,272 @@ if (btnIcalDisconnect) {
     }
   });
 }
+
+function updateMapCategoryTabsUI(category, statusText = null) {
+  const mapTabFood = document.getElementById("map-tab-food");
+  const mapTabEnt = document.getElementById("map-tab-entertainment");
+  const mapStatusEl = document.getElementById("map-rec-status");
+
+  if (category === "entertainment") {
+    if (mapTabEnt) mapTabEnt.classList.add("active");
+    if (mapTabFood) mapTabFood.classList.remove("active");
+  } else {
+    if (mapTabFood) mapTabFood.classList.add("active");
+    if (mapTabEnt) mapTabEnt.classList.remove("active");
+  }
+
+  if (mapStatusEl && statusText !== null) {
+    mapStatusEl.textContent = statusText;
+  }
+}
+
+window.switchMapRecCategory = async function (category) {
+  if (!state.token || !state.selectedGroup) {
+    showToast("Select a group first to view map recommendations.", "info");
+    return;
+  }
+
+  state.activeRecCategory = category;
+  updateMapCategoryTabsUI(category, "Loading pins...");
+
+  // Keep modal tabs in sync if open
+  if (category === "food") {
+    if (recTabFood) recTabFood.classList.add("active");
+    if (recTabEntertainment) recTabEntertainment.classList.remove("active");
+  } else {
+    if (recTabEntertainment) recTabEntertainment.classList.add("active");
+    if (recTabFood) recTabFood.classList.remove("active");
+  }
+
+  // Determine target poll: active modal poll, last plotted poll, or first active group poll
+  let pollId = (state.activeRecPoll && state.activeRecPoll.pollId) ||
+               (state.lastMapPlot && state.lastMapPlot.pollId) ||
+               null;
+
+  if (!pollId && state.currentGroupData && Array.isArray(state.currentGroupData.polls) && state.currentGroupData.polls.length > 0) {
+    pollId = state.currentGroupData.polls[0].id;
+  }
+
+  if (!pollId) {
+    updateMapCategoryTabsUI(category, "No shared hangout slot available yet");
+    showToast("Add overlapping availability first to generate hangout recommendations.", "info");
+    return;
+  }
+
+  const groupId = state.selectedGroup.id;
+  const cacheKey = `${pollId}_${category}`;
+
+  try {
+    let data = state.recCache[cacheKey];
+    if (!data) {
+      const res = await fetch(`/api/groups/${groupId}/hangouts/${pollId}/recommendations?category=${category}`, {
+        headers: { Authorization: `Bearer ${state.token}` },
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || "Failed to load map recommendations.");
+      }
+      data = await res.json();
+      state.recCache[cacheKey] = data;
+    }
+
+    // Apply the same active filters used by the recommendations list
+    const rawItems = (data.items || []).slice();
+    const budgetFilter = (state.recFilters && state.recFilters.budget) || "all";
+    let items = rawItems.filter((item) => {
+      if (budgetFilter === "all") return true;
+      const tier = item.price_tier != null ? item.price_tier : 2;
+      if (budgetFilter === "$") return tier <= 1;
+      if (budgetFilter === "$$") return tier === 2;
+      if (budgetFilter === "$$$") return tier >= 3;
+      return true;
+    });
+
+    const maxDist = state.recFilters && state.recFilters.maxDistance;
+    if (maxDist != null && maxDist > 0) {
+      items = items.filter((item) => item.avg_distance_miles <= maxDist);
+    }
+
+    if (state.recFilters && state.recFilters.withinLimitsOnly) {
+      items = items.filter((item) => item.all_within_limit === true);
+    }
+
+    const catLabel = category === "entertainment" ? "Entertainment & Events" : "Food & Dining";
+    updateMapCategoryTabsUI(category, `Showing ${items.length} ${catLabel} pins`);
+    plotRecommendationsOnMap(items, data.midpoint_lat, data.midpoint_lon, groupId, pollId, true, data.midpoint_address);
+
+    // If modal is currently open for this poll, re-render its cards too
+    if (state.activeRecPoll && state.activeRecPoll.pollId === pollId) {
+      renderRecommendationsList(data);
+    }
+  } catch (err) {
+    updateMapCategoryTabsUI(category, "Failed to load pins");
+    showToast(err.message, "error");
+  }
+};
+
+function plotRecommendationsOnMap(items, midLat, midLon, groupId, pollId, fitView = true, midpointAddress = null) {
+  const resolvedMidAddr = midpointAddress || (state.lastMapPlot && state.lastMapPlot.midpointAddress) || null;
+  state.lastMapPlot = { items, midLat, midLon, groupId, pollId, midpointAddress: resolvedMidAddr };
+  initOrRefreshGroupMap();
+  if (!groupMap || !recMarkersLayer) return;
+
+  // Preserve open popup title across live refreshes
+  let openPopupTitleLower = null;
+  for (const [titleKey, m] of Object.entries(recMarkerByTitle)) {
+    if (m && m.isPopupOpen && m.isPopupOpen()) {
+      openPopupTitleLower = titleKey;
+      break;
+    }
+  }
+
+  recMarkersLayer.clearLayers();
+  recMarkerByTitle = {};
+  const bounds = [];
+
+  if (midLat != null && midLon != null) {
+    const midAddrLabel = (state.lastMapPlot && state.lastMapPlot.midpointAddress)
+      ? formatCleanAddressClient(state.lastMapPlot.midpointAddress)
+      : "Calculated center for all members";
+    const midMarker = L.circleMarker([midLat, midLon], {
+      radius: 8,
+      color: "#818cf8",
+      fillColor: "#6366f1",
+      fillOpacity: 0.9,
+    }).bindPopup(`<strong>📍 Group Midpoint</strong><br><small>${escapeHtml(midAddrLabel)}</small>`);
+    midMarker.addTo(recMarkersLayer);
+    bounds.push([midLat, midLon]);
+  }
+
+  const poll = pollId && state.currentGroupPolls ? state.currentGroupPolls[pollId] : null;
+  const placeVoteLookup = {};
+  let maxVotes = 0;
+  if (poll && poll.place_votes) {
+    for (const pv of poll.place_votes) {
+      placeVoteLookup[pv.place_name.toLowerCase()] = pv;
+      if ((pv.count || 0) > maxVotes) {
+        maxVotes = pv.count || 0;
+      }
+    }
+  }
+  const leadingPlaceKeys = new Set(
+    maxVotes > 0
+      ? Object.entries(placeVoteLookup)
+          .filter(([, pv]) => (pv.count || 0) === maxVotes)
+          .map(([k]) => k)
+      : []
+  );
+
+  (items || []).forEach((item) => {
+    if (item.lat == null || item.lon == null) return;
+
+    const itemTitleLower = item.title.trim().toLowerCase();
+    const pvInfo = placeVoteLookup[itemTitleLower];
+    const voteCount = pvInfo ? pvInfo.count : 0;
+    const isLeading = leadingPlaceKeys.has(itemTitleLower);
+    const hasVoted = Boolean(
+      (pvInfo && pvInfo.has_voted) ||
+      (poll && poll.my_place_votes && poll.my_place_votes.map((p) => p.toLowerCase()).includes(itemTitleLower))
+    );
+    const votersText = pvInfo && pvInfo.voters && pvInfo.voters.length ? `Voted by: @${pvInfo.voters.join(", @")}` : "No votes yet";
+    const escapedTitle = escapeJsAttr(item.title);
+    const voteBtnBg = hasVoted ? "#10b981" : "#6366f1";
+    const voteBtnLabel = hasVoted ? `✓ Voted Yes (${voteCount})` : `👍 Vote Yes (${voteCount})`;
+    const leaderBadgeHtml = isLeading
+      ? `<span style="display: inline-block; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 999px; padding: 1px 6px; font-size: 0.68rem; font-weight: 700; margin-bottom: 4px;">🏆 Leading</span><br>`
+      : "";
+
+    const popupHtml = `
+      <div style="min-width: 205px; font-family: inherit; color: #0f172a;">
+        ${leaderBadgeHtml}
+        <strong style="font-size: 0.92rem; display: block; margin-bottom: 2px;">${escapeHtml(item.title)}</strong>
+        <div style="font-size: 0.76rem; color: #475569; margin-bottom: 3px;">
+          ★ ${item.rating ? item.rating.toFixed(1) : "New"} • ${escapeHtml(item.subcategory || "")} • ${escapeHtml(item.price_level || "$$")}
+        </div>
+        <div style="font-size: 0.76rem; margin-bottom: 3px;">
+          Avg commute: <strong>${item.avg_distance_miles} mi</strong>
+        </div>
+        <div style="font-size: 0.72rem; color: #64748b; margin-bottom: 4px;">
+          ${escapeHtml(formatCleanAddressClient(item.address, item.title) || "")}
+        </div>
+        <div style="font-size: 0.7rem; color: #475569; margin-bottom: 8px;">
+          ${escapeHtml(votersText)}
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          ${groupId && pollId ? `
+            <button
+              type="button"
+              onclick="castPlaceVote(${groupId}, ${pollId}, '${escapedTitle}')"
+              style="background: ${voteBtnBg}; color: #fff; border: none; border-radius: 5px; padding: 5px 9px; font-size: 0.75rem; font-weight: 700; cursor: pointer;"
+            >
+              ${voteBtnLabel}
+            </button>
+          ` : ""}
+          ${item.maps_url ? `
+            <a
+              href="${escapeHtml(item.maps_url)}"
+              target="_blank"
+              rel="noopener noreferrer"
+              style="background: #e2e8f0; color: #0f172a; text-decoration: none; border-radius: 5px; padding: 5px 9px; font-size: 0.75rem; font-weight: 600;"
+            >
+              Directions ↗
+            </a>
+          ` : ""}
+        </div>
+      </div>
+    `;
+
+    const markerIcon = isLeading
+      ? L.divIcon({
+          className: "leading-pin-icon",
+          html: `<div style="background: #f59e0b; color: #0f172a; border: 2px solid #fff; border-radius: 999px; padding: 2px 7px; font-size: 0.72rem; font-weight: 800; white-space: nowrap; box-shadow: 0 2px 10px rgba(245, 158, 11, 0.65); transform: translate(-25%, -50%);">🏆 ${voteCount}</div>`,
+          iconSize: null,
+        })
+      : undefined;
+
+    const markerOptions = markerIcon ? { icon: markerIcon, zIndexOffset: 1000 } : {};
+    const marker = L.marker([item.lat, item.lon], markerOptions)
+      .bindPopup(popupHtml)
+      .bindTooltip(
+        `${isLeading ? "🏆 Leading: " : ""}${item.title} (${item.avg_distance_miles} mi • ${voteCount} vote${voteCount === 1 ? "" : "s"})`,
+        { direction: "top" }
+      );
+
+    marker.on("click", () => {
+      groupMap.panTo([item.lat, item.lon]);
+    });
+
+    marker.addTo(recMarkersLayer);
+    recMarkerByTitle[itemTitleLower] = marker;
+    bounds.push([item.lat, item.lon]);
+
+    if (openPopupTitleLower === itemTitleLower) {
+      marker.openPopup();
+    }
+  });
+
+  if (fitView && bounds.length > 0) {
+    groupMap.fitBounds(bounds, { padding: [35, 35], maxZoom: 14 });
+  }
+}
+
+window.focusRecommendationOnMap = function (lat, lon, title) {
+  if (lat == null || lon == null) return;
+  closeRecommendationsModal();
+  initOrRefreshGroupMap();
+  const mapEl = document.getElementById("group-interactive-map");
+  if (mapEl) {
+    mapEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  setTimeout(() => {
+    if (!groupMap) return;
+    groupMap.flyTo([lat, lon], 15);
+    const marker = title ? recMarkerByTitle[title.trim().toLowerCase()] : null;
+    if (marker) {
+      marker.openPopup();
+    }
+  }, 200);
+};
 
 // Boot application
 switchTab("login");

@@ -1618,6 +1618,19 @@
                 </button>
               </div>
               <div id="group-interactive-map" style="width: 100%; height: 320px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); z-index: 1; background: #0f172a;"></div>
+              <div id="map-category-switcher" style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: 0.65rem; flex-wrap: wrap;">
+                <div style="display: flex; gap: 0.45rem;">
+                  <button type="button" id="map-tab-food" class="rec-tab-btn active" onclick="switchMapRecCategory('food')">
+                    🍕 Food & Dining
+                  </button>
+                  <button type="button" id="map-tab-entertainment" class="rec-tab-btn" onclick="switchMapRecCategory('entertainment')">
+                    🎟️ Entertainment & Events
+                  </button>
+                </div>
+                <span id="map-rec-status" style="font-size: 0.74rem; color: var(--text-muted);">
+                  Select a category or click "Find Activities & Food" on a slot
+                </span>
+              </div>
             </div>
 
             <div id="avail-panel-shared" class="group-modal-panel">
