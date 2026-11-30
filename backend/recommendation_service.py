@@ -1,5 +1,6 @@
 import math
 import os
+import re
 from datetime import date, time, datetime, timezone
 from typing import Dict, List, Optional, Tuple, Any
 import httpx
@@ -86,6 +87,194 @@ def haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float
     )
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return round(r_miles * c, 2)
+
+
+STATE_ABBR_MAP = {
+    "Alabama": "AL", "Alaska": "AK", "Arizona": "AZ", "Arkansas": "AR", "California": "CA",
+    "Colorado": "CO", "Connecticut": "CT", "Delaware": "DE", "Florida": "FL", "Georgia": "GA",
+    "Hawaii": "HI", "Idaho": "ID", "Illinois": "IL", "Indiana": "IN", "Iowa": "IA",
+    "Kansas": "KS", "Kentucky": "KY", "Louisiana": "LA", "Maine": "ME", "Maryland": "MD",
+    "Massachusetts": "MA", "Michigan": "MI", "Minnesota": "MN", "Mississippi": "MS",
+    "Missouri": "MO", "Montana": "MT", "Nebraska": "NE", "Nevada": "NV", "New Hampshire": "NH",
+    "New Jersey": "NJ", "New Mexico": "NM", "New York": "NY", "North Carolina": "NC",
+    "North Dakota": "ND", "Ohio": "OH", "Oklahoma": "OK", "Oregon": "OR", "Pennsylvania": "PA",
+    "Rhode Island": "RI", "South Carolina": "SC", "South Dakota": "SD", "Tennessee": "TN",
+    "Texas": "TX", "Utah": "UT", "Vermont": "VT", "Virginia": "VA", "Washington": "WA",
+    "West Virginia": "WV", "Wisconsin": "WI", "Wyoming": "WY", "District of Columbia": "DC",
+}
+
+
+def _clean_locality_name(raw_loc: str) -> str:
+    """Strips administrative council/district suffixes so 'Northridge West Neighborhood Council District' -> 'Northridge'."""
+    if not raw_loc:
+        return ""
+    loc = str(raw_loc).strip()
+    loc = re.sub(
+        r"\s*(Neighborhood Council District|Neighborhood Council|Area Planning Commission|Community Plan Area|District)\s*$",
+        "",
+        loc,
+        flags=re.IGNORECASE,
+    ).strip()
+    loc = re.sub(
+        r"^(Northridge|Van Nuys|Chatsworth|Reseda|Granada Hills|Tarzana|Encino|Woodland Hills|Canoga Park|Sherman Oaks|Studio City|North Hollywood|Burbank|Glendale|Pasadena)\s+(North|South|East|West|Central)$",
+        r"\1",
+        loc,
+        flags=re.IGNORECASE,
+    ).strip()
+    return loc
+
+
+def _extract_state_code(raw_state: str) -> str:
+    if not raw_state:
+        return ""
+    s = str(raw_state).strip()
+    if s in STATE_ABBR_MAP:
+        return STATE_ABBR_MAP[s]
+    # Handle ISO region codes like 'US-CA'
+    iso_match = re.match(r"^[A-Z]{2}-([A-Z]{2})$", s.upper())
+    if iso_match:
+        return iso_match.group(1)
+    if len(s) == 2 and s.upper() in STATE_ABBR_MAP.values():
+        return s.upper()
+    return s
+
+
+def format_nominatim_address_obj(addr_obj: Dict[str, Any], venue_name: str = "") -> str:
+    """Builds 'Street Number & Name, City/Neighborhood, State ZIP' from Nominatim addressdetails."""
+    if not addr_obj or not isinstance(addr_obj, dict):
+        return ""
+
+    house = str(addr_obj.get("house_number") or "").strip()
+    road = str(
+        addr_obj.get("road")
+        or addr_obj.get("pedestrian")
+        or addr_obj.get("street")
+        or addr_obj.get("footway")
+        or ""
+    ).strip()
+    street = f"{house} {road}".strip()
+
+    raw_candidates = [
+        addr_obj.get("suburb"),
+        addr_obj.get("neighbourhood"),
+        addr_obj.get("town"),
+        addr_obj.get("village"),
+        addr_obj.get("city"),
+        addr_obj.get("municipality"),
+        addr_obj.get("city_district"),
+    ]
+    city = ""
+    for cand in raw_candidates:
+        if not cand:
+            continue
+        cleaned = _clean_locality_name(str(cand))
+        if cleaned and not re.search(r"(planning|commission|council|unincorporated)", cleaned, re.IGNORECASE):
+            city = cleaned
+            break
+
+    state_raw = str(addr_obj.get("state") or addr_obj.get("ISO3166-2-lvl4") or "").strip()
+    state_code = _extract_state_code(state_raw)
+    postcode_raw = str(addr_obj.get("postcode") or addr_obj.get("postal_code") or "").strip()
+    zip_match = re.search(r"\b(\d{5}(?:-\d{4})?)\b", postcode_raw)
+    postcode = zip_match.group(1) if zip_match else postcode_raw.split(";")[0].strip()
+
+    parts = []
+    if street:
+        parts.append(street)
+    if city:
+        parts.append(city)
+    if state_code and postcode:
+        parts.append(f"{state_code} {postcode}")
+    elif state_code:
+        parts.append(state_code)
+    elif postcode:
+        parts.append(postcode)
+
+    return ", ".join(parts)
+
+
+def format_clean_address(raw_address: str, venue_name: str = "") -> str:
+    """Formats verbose Nominatim/API addresses into standard 'Street, City, State ZIP' format."""
+    if not raw_address:
+        return ""
+    parts = [p.strip() for p in str(raw_address).split(",") if p.strip()]
+    if not parts:
+        return ""
+
+    if venue_name and parts[0].lower() == venue_name.strip().lower():
+        parts = parts[1:]
+    elif len(parts) > 2 and not parts[0][0].isdigit() and parts[1].isdigit():
+        parts = parts[1:]
+
+    filtered = [
+        p for p in parts
+        if not p.lower().endswith("county")
+        and not re.search(r"(area planning commission|community plan area)", p, re.IGNORECASE)
+        and p.lower() not in ("united states", "united states of america", "usa", "us")
+    ]
+    if not filtered:
+        return ""
+
+    if filtered[0].isdigit() and len(filtered) > 1:
+        street = f"{filtered[0]} {filtered[1]}"
+        rest = filtered[2:]
+    else:
+        street = filtered[0]
+        rest = filtered[1:]
+
+    zip_code = next(
+        (p for p in rest if p.replace("-", "").isdigit() and len(p.replace("-", "")) in (5, 9)),
+        "",
+    )
+
+    state_val = ""
+    for p in rest:
+        if p in STATE_ABBR_MAP:
+            state_val = STATE_ABBR_MAP[p]
+            break
+        if p.upper() in STATE_ABBR_MAP.values():
+            state_val = p.upper()
+            break
+
+    non_meta = [
+        _clean_locality_name(p) for p in rest
+        if p != zip_code and p not in STATE_ABBR_MAP and p.upper() not in STATE_ABBR_MAP.values()
+    ]
+    non_meta = [p for p in non_meta if p]
+    city = non_meta[0] if non_meta else ""
+
+    result_parts = [street]
+    if city:
+        result_parts.append(city)
+    if state_val and zip_code:
+        result_parts.append(f"{state_val} {zip_code}")
+    elif state_val:
+        result_parts.append(state_val)
+    elif zip_code:
+        result_parts.append(zip_code)
+
+    return ", ".join(result_parts)
+
+
+async def reverse_geocode_coords(lat: float, lon: float) -> str:
+    """Converts (lat, lon) into a standard human-readable street/city address."""
+    try:
+        url = "https://nominatim.openstreetmap.org/reverse"
+        headers = {"User-Agent": "WhereWhenPlanner/1.0 (contact@wherewhen.local)"}
+        params = {"lat": lat, "lon": lon, "format": "json", "addressdetails": 1}
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            resp = await client.get(url, params=params, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                addr_obj = data.get("address") or {}
+                formatted = format_nominatim_address_obj(addr_obj)
+                if formatted:
+                    return formatted
+                if data.get("display_name"):
+                    return format_clean_address(data["display_name"])
+    except Exception:
+        pass
+    return "Group Center Area"
 
 
 async def geocode_address(address_str: str) -> Optional[Tuple[float, float]]:
@@ -257,7 +446,7 @@ async def fetch_google_places(
 
                 display_name = (p.get("displayName") or {}).get("text", "Unknown Place")
                 type_name = (p.get("primaryTypeDisplayName") or {}).get("text", "Venue")
-                formatted_addr = p.get("formattedAddress") or ""
+                formatted_addr = format_clean_address(p.get("formattedAddress") or "", display_name)
                 rating = p.get("rating")
                 user_rating_count = p.get("userRatingCount") or 0
                 maps_url = p.get("googleMapsUri")
@@ -466,11 +655,13 @@ async def fetch_osm_places(
 ) -> List[Dict[str, Any]]:
     """
     Fetches real places and venues around group midpoint using OpenStreetMap.
+    Ensures State (e.g., CA) and ZIP code are attached when available from Nominatim or midpoint.
     """
     queries = ["restaurant", "cafe"] if category == "food" else ["cinema", "bowling", "theater"]
     delta = min(0.25, max(0.04, max_radius_miles * 0.014))
     headers = {"User-Agent": "WhereWhenPlanner/1.0 (contact@wherewhen.local)"}
     results = []
+    seen_ids = set()
     subcat_map = {
         "restaurant": "Restaurant",
         "cafe": "Cafe & Coffee",
@@ -479,29 +670,77 @@ async def fetch_osm_places(
         "theater": "Theater & Performing Arts",
     }
 
+    # Resolve fallback State & ZIP once for the midpoint area if needed
+    fallback_state_zip = ""
     try:
-        async with httpx.AsyncClient(timeout=4.0) as client:
-            for q in queries:
+        mid_addr = await reverse_geocode_coords(mid_lat, mid_lon)
+        sz_match = re.search(r"\b([A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)\b", mid_addr or "")
+        if sz_match:
+            fallback_state_zip = sz_match.group(1)
+    except Exception:
+        pass
+
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        for q in queries:
+            try:
                 params = {
                     "q": q,
                     "format": "json",
+                    "addressdetails": 1,
                     "limit": 6,
                     "viewbox": f"{mid_lon - delta},{mid_lat + delta},{mid_lon + delta},{mid_lat - delta}",
                     "bounded": 1,
                 }
                 resp = await client.get("https://nominatim.openstreetmap.org/search", params=params, headers=headers)
-                if resp.status_code == 200:
-                    for item in resp.json():
+                if resp.status_code != 200:
+                    continue
+
+                for item in resp.json():
+                    try:
                         raw_name = item.get("name") or item.get("display_name", "").split(",")[0].strip()
                         if not raw_name:
                             continue
+
                         lat = float(item["lat"])
                         lon = float(item["lon"])
-                        addr = item.get("display_name", "")
+                        place_key = str(item.get("place_id") or f"{raw_name.lower()}_{round(lat, 4)}_{round(lon, 4)}")
+                        if place_key in seen_ids:
+                            continue
+                        seen_ids.add(place_key)
+
+                        addr_obj = item.get("address") or {}
+                        display_name = item.get("display_name", "")
+
+                        addr = format_nominatim_address_obj(addr_obj, raw_name)
+                        clean_from_display = format_clean_address(display_name, raw_name)
+
+                        if not addr:
+                            addr = clean_from_display
+                        elif not re.search(r"\b\d{5}\b", addr) and clean_from_display:
+                            tail_match = re.search(r",\s*([A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)$", clean_from_display)
+                            if tail_match:
+                                addr = f"{addr}, {tail_match.group(1)}"
+
+                        # Guarantee State and ZIP code appear on formatted addresses
+                        has_state = bool(re.search(r"\b[A-Z]{2}\b", addr))
+                        has_zip = bool(re.search(r"\b\d{5}(?:-\d{4})?\b", addr))
+                        if not has_zip:
+                            zip_in_display = re.search(r"\b(\d{5}(?:-\d{4})?)\b", display_name or "")
+                            if zip_in_display:
+                                z_val = zip_in_display.group(1)
+                                if has_state:
+                                    addr = re.sub(r"(\b[A-Z]{2}\b)(?!\s*\d{5})", rf"\1 {z_val}", addr, count=1)
+                                else:
+                                    addr = f"{addr}, CA {z_val}" if addr else f"CA {z_val}"
+                            elif fallback_state_zip:
+                                addr = f"{addr}, {fallback_state_zip}" if addr else fallback_state_zip
+                        elif not has_state:
+                            addr = re.sub(r"(\b\d{5}(?:-\d{4})?\b)", r"CA \1", addr, count=1)
+
                         subcat = subcat_map.get(q, q.capitalize())
                         price_code, price_display, price_tier = normalize_price_level("$" if q == "cafe" else "$$")
                         results.append({
-                            "id": f"osm_{item.get('place_id', raw_name)}",
+                            "id": f"osm_{place_key}",
                             "title": raw_name,
                             "item_type": "venue",
                             "category": "Food & Dining" if category == "food" else "Entertainment",
@@ -532,8 +771,10 @@ async def fetch_osm_places(
                             "is_mock": False,
                             "source": "OpenStreetMap",
                         })
-    except Exception:
-        pass
+                    except Exception:
+                        continue
+            except Exception:
+                continue
     return results
 
 
@@ -1272,6 +1513,8 @@ async def get_recommendations_for_poll(
             "category": item.get("category", "Food & Dining"),
             "subcategory": item.get("subcategory", "Venue"),
             "address": item.get("address", ""),
+            "lat": plat,
+            "lon": plon,
             "rating": rating_val,
             "user_rating_count": int(rating_count_val),
             "price_level": p_code,
@@ -1327,6 +1570,8 @@ async def get_recommendations_for_poll(
         else "Live verified venues and events from Google Places and Ticketmaster APIs."
     )
 
+    midpoint_human_addr = await reverse_geocode_coords(mid_lat, mid_lon)
+
     return {
         "poll_id": poll_id,
         "group_id": group_id,
@@ -1336,7 +1581,9 @@ async def get_recommendations_for_poll(
         "within_limits_only": within_limits_only,
         "sort_by": sort_by,
         "total_found": len(scored_items),
-        "midpoint_address": f"{round(mid_lat, 4)}° N, {round(abs(mid_lon), 4)}° W",
+        "midpoint_address": midpoint_human_addr,
+        "midpoint_lat": mid_lat,
+        "midpoint_lon": mid_lon,
         "missing_address_users": missing_address_users,
         "is_mock_data": is_mock_dataset,
         "data_source_notice": notice,

@@ -310,6 +310,7 @@ class UserDistanceInfo(BaseModel):
     max_distance_miles: Optional[int] = None
     is_within_limit: bool
 
+
 class ActivityReview(BaseModel):
     """SCRUM-52: Schema for individual activity/venue customer reviews."""
     author_name: str
@@ -318,6 +319,7 @@ class ActivityReview(BaseModel):
     text: str = ""
     author_photo_url: Optional[str] = None
 
+
 class RecommendationItem(BaseModel):
     id: str
     title: str
@@ -325,6 +327,8 @@ class RecommendationItem(BaseModel):
     category: str = "Food & Dining"  # "Food & Dining" or "Entertainment"
     subcategory: str = "Venue"
     address: str = ""
+    lat: Optional[float] = None
+    lon: Optional[float] = None
     rating: Optional[float] = None
     user_rating_count: int = 0  # SCRUM-52: Total number of reviews
     price_level: Optional[str] = None
@@ -365,6 +369,8 @@ class PollRecommendationsResponse(BaseModel):
     sort_by: Optional[str] = "recommended"
     total_found: int = 0
     midpoint_address: Optional[str] = None
+    midpoint_lat: Optional[float] = None
+    midpoint_lon: Optional[float] = None
     missing_address_users: List[str] = []
     is_mock_data: bool = False
     data_source_notice: Optional[str] = None
