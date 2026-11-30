@@ -1,18 +1,21 @@
 import os
 os.environ["DISABLE_SQLALCHEMY_CEXT"] = "1"
+import re
 import secrets
 import shutil
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date, time, datetime, timezone
+from datetime import date, time, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlencode
 
 from fastapi import (
     BackgroundTasks,
     Depends,
     FastAPI,
     File,
+    Form,
     HTTPException,
     Query,
     UploadFile,
@@ -21,13 +24,14 @@ from fastapi import (
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.auth import (
     create_access_token,
+    create_oauth_state_token,
     create_password_reset_token,
     create_verification_token,
     decode_access_token_user,
@@ -36,6 +40,7 @@ from backend.auth import (
     send_password_reset_email,
     send_verification_email,
     verify_email_token,
+    verify_oauth_state_token,
     verify_password,
     verify_password_reset_token,
 )
@@ -44,6 +49,14 @@ from backend.availability_service import (
     minutes_to_time,
     time_to_minutes,
 )
+from backend.google_calendar_service import (
+    build_google_auth_url,
+    exchange_code_for_tokens,
+    fetch_google_userinfo,
+    is_google_oauth_configured,
+    sync_google_calendar_for_user,
+)
+from backend.ical_service import sync_ical_for_user
 from backend.database import Base, SessionLocal, engine, get_db, initialize_database
 from backend.models import (
     User,
@@ -63,6 +76,9 @@ from backend.schemas import (
     AvailabilityResponse,
     CommonAvailabilitySlot,
     ForgotPasswordRequest,
+    GoogleCalendarSyncRequest,
+    GoogleCalendarSyncResponse,
+    IcalSyncRequest,
     GroupAvailabilityResponse,
     GroupCreate,
     GroupJoinRequest,
@@ -233,6 +249,11 @@ def login(login_in: UserLogin, db: Session = Depends(get_db)):
     user = db.query(User).filter((User.email == identifier) | (User.username == identifier)).first()
 
     if not user or not verify_password(login_in.password, user.hashed_password):
+        if user and (not user.hashed_password or user.hashed_password == "!google-oauth-only!"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="This account uses Google Sign-In. Please continue with Google or reset your password.",
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials. Please check your username/email and password.",
@@ -254,6 +275,159 @@ def login(login_in: UserLogin, db: Session = Depends(get_db)):
         token_type="bearer",
         user=UserResponse.model_validate(user),
     )
+
+
+def _generate_unique_username(db: Session, email: str, full_name: Optional[str] = None) -> str:
+    """Generate a unique lowercase username from Google profile info."""
+    base_raw = (full_name or email.split("@")[0] or "user").lower()
+    base = re.sub(r"[^a-z0-9_-]", "", base_raw.replace(" ", "_"))[:22]
+    if len(base) < 3:
+        base = "user"
+    candidate = base
+    while db.query(User).filter(User.username == candidate).first():
+        candidate = f"{base[:18]}_{secrets.token_hex(2)}"
+    return candidate
+
+
+@app.get(
+    "/api/auth/google/status",
+    summary="Check whether Google OAuth is configured",
+)
+def google_auth_status():
+    return {"configured": is_google_oauth_configured()}
+
+
+@app.get(
+    "/api/auth/google/login",
+    summary="Initiate Google OAuth2 login and calendar authorization",
+)
+def google_login(tz: Optional[str] = Query(None, max_length=64)):
+    if not is_google_oauth_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth is not configured on this server (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+        )
+    state = create_oauth_state_token(tz_name=tz)
+    return RedirectResponse(url=build_google_auth_url(state))
+
+
+@app.post(
+    "/api/calendar/google/connect-url",
+    summary="Get an authenticated Google OAuth2 URL to link Google to the current user account",
+)
+def google_connect_url(
+    tz: Optional[str] = Query(None, max_length=64),
+    current_user: User = Depends(get_current_user),
+):
+    if not is_google_oauth_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth is not configured on this server (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+        )
+    state = create_oauth_state_token(tz_name=tz, link_user_id=current_user.id)
+    return {"url": build_google_auth_url(state)}
+
+
+@app.get(
+    "/api/auth/google/callback",
+    include_in_schema=False,
+)
+def google_callback(
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    if error:
+        return RedirectResponse(url=f"/?{urlencode({'google_error': error})}")
+    if not code or not state:
+        return RedirectResponse(url=f"/?{urlencode({'google_error': 'Missing OAuth code or state.'})}")
+
+    state_payload = verify_oauth_state_token(state)
+    if not state_payload:
+        return RedirectResponse(url=f"/?{urlencode({'google_error': 'Invalid or expired OAuth state.'})}")
+
+    try:
+        token_data = exchange_code_for_tokens(code)
+        access_token = token_data.get("access_token")
+        if not access_token:
+            raise ValueError("No access token returned by Google.")
+        userinfo = fetch_google_userinfo(access_token)
+    except Exception as exc:
+        return RedirectResponse(url=f"/?{urlencode({'google_error': f'Google authentication failed: {exc}'})}")
+
+    google_sub = userinfo.get("sub")
+    email = (userinfo.get("email") or "").strip().lower()
+    if not google_sub or not email:
+        return RedirectResponse(url=f"/?{urlencode({'google_error': 'Google account did not provide an email address.'})}")
+
+    link_user_id = state_payload.get("link_user_id")
+    tz_name = state_payload.get("tz") or "UTC"
+    expires_in = int(token_data.get("expires_in", 3600))
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+
+    if link_user_id is not None:
+        user = db.query(User).filter(User.id == int(link_user_id)).first()
+        if not user or not user.is_active:
+            return RedirectResponse(url=f"/?{urlencode({'google_error': 'Target user account not found or disabled.'})}")
+        existing_owner = (
+            db.query(User)
+            .filter(User.google_sub == google_sub, User.id != user.id)
+            .first()
+        )
+        if existing_owner:
+            return RedirectResponse(
+                url=f"/?{urlencode({'google_error': 'This Google account is already linked to another user.'})}"
+            )
+    else:
+        user = db.query(User).filter(User.google_sub == google_sub).first()
+        if not user:
+            user = db.query(User).filter(User.email == email).first()
+
+    if not user:
+        user = User(
+            username=_generate_unique_username(db, email, userinfo.get("name")),
+            email=email,
+            full_name=userinfo.get("name"),
+            avatar_url=userinfo.get("picture"),
+            hashed_password="!google-oauth-only!",
+            google_sub=google_sub,
+            google_access_token=access_token,
+            google_refresh_token=token_data.get("refresh_token"),
+            google_token_expires_at=expires_at,
+            timezone=tz_name,
+            is_active=True,
+            is_verified=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    else:
+        if not user.is_active:
+            return RedirectResponse(url=f"/?{urlencode({'google_error': 'This user account has been disabled.'})}")
+        user.google_sub = google_sub
+        user.google_access_token = access_token
+        if token_data.get("refresh_token"):
+            user.google_refresh_token = token_data["refresh_token"]
+        user.google_token_expires_at = expires_at
+        user.is_verified = True
+        if not user.full_name and userinfo.get("name"):
+            user.full_name = userinfo.get("name")
+        if not user.avatar_url and userinfo.get("picture"):
+            user.avatar_url = userinfo.get("picture")
+        if tz_name and (not user.timezone or user.timezone == "UTC"):
+            user.timezone = tz_name
+        db.commit()
+        db.refresh(user)
+
+    try:
+        sync_google_calendar_for_user(db=db, user=user, tz_name=tz_name)
+    except Exception:
+        # Allow login to succeed even if initial calendar sync fails
+        pass
+
+    jwt_token = create_access_token(data={"sub": str(user.id)})
+    return RedirectResponse(url=f"/?{urlencode({'google_token': jwt_token})}")
 
 
 def generate_unique_group_code(db: Session) -> str:
@@ -1759,6 +1933,180 @@ def delete_availability(
     db.delete(slot)
     db.commit()
     return MessageResponse(message="Availability slot deleted successfully.")
+
+
+@app.post(
+    "/api/calendar/google/sync",
+    response_model=GoogleCalendarSyncResponse,
+    summary="Sync availability from the user's Google Calendar free times",
+)
+def sync_google_calendar(
+    sync_in: GoogleCalendarSyncRequest = GoogleCalendarSyncRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not current_user.google_connected:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google Calendar is not connected for this account. Please sign in with Google.",
+        )
+    try:
+        count, start_date, end_date, tz_str = sync_google_calendar_for_user(
+            db=db,
+            user=current_user,
+            days_ahead=sync_in.days_ahead,
+            window_start=sync_in.window_start,
+            window_end=sync_in.window_end,
+            min_slot_minutes=sync_in.min_slot_minutes,
+            tz_name=sync_in.timezone,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to sync Google Calendar: {exc}",
+        )
+
+    return GoogleCalendarSyncResponse(
+        synced_slots=count,
+        start_date=start_date,
+        end_date=end_date,
+        timezone=tz_str,
+        message=f"Synced {count} free availability slots from Google Calendar.",
+    )
+
+
+@app.delete(
+    "/api/calendar/google",
+    response_model=MessageResponse,
+    summary="Disconnect Google Calendar and remove synced availability slots",
+)
+def disconnect_google_calendar(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    db.query(Availability).filter(
+        Availability.user_id == current_user.id,
+        Availability.source == "google_calendar",
+    ).delete(synchronize_session=False)
+    current_user.google_sub = None
+    current_user.google_access_token = None
+    current_user.google_refresh_token = None
+    current_user.google_token_expires_at = None
+    db.commit()
+    return MessageResponse(message="Google Calendar disconnected and synced slots removed.")
+
+
+@app.post(
+    "/api/calendar/ical/sync",
+    response_model=GoogleCalendarSyncResponse,
+    summary="Sync availability from an iCal (.ics) feed URL",
+)
+def sync_ical_url(
+    sync_in: IcalSyncRequest = IcalSyncRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not sync_in.ical_url and not current_user.ical_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide an iCal (.ics) feed URL.",
+        )
+    try:
+        count, start_date, end_date, tz_str = sync_ical_for_user(
+            db=db,
+            user=current_user,
+            ical_url=sync_in.ical_url,
+            days_ahead=sync_in.days_ahead,
+            window_start=sync_in.window_start,
+            window_end=sync_in.window_end,
+            min_slot_minutes=sync_in.min_slot_minutes,
+            tz_name=sync_in.timezone,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch or parse iCal feed: {exc}",
+        )
+
+    return GoogleCalendarSyncResponse(
+        synced_slots=count,
+        start_date=start_date,
+        end_date=end_date,
+        timezone=tz_str,
+        message=f"Synced {count} free availability slots from iCal feed.",
+    )
+
+
+@app.post(
+    "/api/calendar/ical/upload",
+    response_model=GoogleCalendarSyncResponse,
+    summary="Import availability from an uploaded .ics calendar file",
+)
+async def upload_ical_file(
+    file: UploadFile = File(...),
+    days_ahead: int = Form(14, ge=1, le=60),
+    window_start: time = Form(time(8, 0)),
+    window_end: time = Form(time(22, 0)),
+    min_slot_minutes: int = Form(30, ge=15, le=240),
+    timezone_name: Optional[str] = Form(None, alias="timezone"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if window_start >= window_end:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Window start time must be before window end time.",
+        )
+    ics_bytes = await file.read()
+    if not ics_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded .ics file is empty.",
+        )
+    try:
+        count, start_date, end_date, tz_str = sync_ical_for_user(
+            db=db,
+            user=current_user,
+            ics_bytes=ics_bytes,
+            days_ahead=days_ahead,
+            window_start=window_start,
+            window_end=window_end,
+            min_slot_minutes=min_slot_minutes,
+            tz_name=timezone_name,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Could not parse .ics file: {exc}",
+        )
+
+    return GoogleCalendarSyncResponse(
+        synced_slots=count,
+        start_date=start_date,
+        end_date=end_date,
+        timezone=tz_str,
+        message=f"Imported {count} free availability slots from .ics file.",
+    )
+
+
+@app.delete(
+    "/api/calendar/ical",
+    response_model=MessageResponse,
+    summary="Disconnect saved iCal URL and remove iCal-synced availability slots",
+)
+def disconnect_ical_calendar(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    db.query(Availability).filter(
+        Availability.user_id == current_user.id,
+        Availability.source == "ical",
+    ).delete(synchronize_session=False)
+    current_user.ical_url = None
+    db.commit()
+    return MessageResponse(message="iCal feed disconnected and synced slots removed.")
 
 
 @app.get(

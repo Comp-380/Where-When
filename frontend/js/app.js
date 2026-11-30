@@ -846,6 +846,23 @@ function renderDashboard(user) {
     hour: "2-digit",
     minute: "2-digit",
   });
+
+  const gConnected = document.getElementById("google-sync-connected");
+  const gDisconnected = document.getElementById("google-sync-disconnected");
+  if (gConnected && gDisconnected) {
+    if (user.google_connected) {
+      gConnected.classList.remove("hidden");
+      gDisconnected.classList.add("hidden");
+    } else {
+      gConnected.classList.add("hidden");
+      gDisconnected.classList.remove("hidden");
+    }
+  }
+
+  const btnIcalDisconnect = document.getElementById("btn-ical-disconnect");
+  if (btnIcalDisconnect) {
+    btnIcalDisconnect.classList.toggle("hidden", !user.ical_connected);
+  }
 }
 
 // Logout Handler
@@ -1184,6 +1201,8 @@ function renderSlotsForDate(dateStr) {
       <div class="slot-item">
         <div>
           <strong>${escapeHtml(s.title)}</strong>
+          ${s.source === "google_calendar" ? '<span style="margin-left: 0.35rem; font-size: 0.65rem; padding: 0.1rem 0.35rem; border-radius: 4px; background: rgba(66,133,244,0.18); color: #60a5fa;">Google</span>' : ""}
+          ${s.source === "ical" ? '<span style="margin-left: 0.35rem; font-size: 0.65rem; padding: 0.1rem 0.35rem; border-radius: 4px; background: rgba(168,85,247,0.18); color: #c084fc;">iCal</span>' : ""}
           <div style="color: var(--text-muted); font-size: 0.72rem;">${s.start_time.slice(0, 5)} - ${s.end_time.slice(0, 5)}</div>
         </div>
         <button class="btn-del-slot" onclick="deleteSlot(${s.id})" title="Delete Slot">&times;</button>
@@ -3334,6 +3353,221 @@ function setMeetupPin(lat, lng, labelHtml) {
   }
 }
 
+// Google OAuth & Calendar Sync Handlers
+function startGoogleLogin() {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  window.location.href = `/api/auth/google/login?tz=${encodeURIComponent(tz)}`;
+}
+
+function checkGoogleOAuthParams() {
+  const params = new URLSearchParams(window.location.search);
+  const googleToken = params.get("google_token");
+  const googleError = params.get("google_error");
+
+  if (googleToken) {
+    state.token = googleToken;
+    localStorage.setItem("token", googleToken);
+    window.history.replaceState({}, document.title, window.location.pathname);
+    showToast("Signed in with Google! Your free calendar times have been synced.", "success", 5000);
+  } else if (googleError) {
+    window.history.replaceState({}, document.title, window.location.pathname);
+    showToast(googleError, "error", 6000);
+  }
+}
+
+const btnGoogleLogin = document.getElementById("btn-google-login");
+if (btnGoogleLogin) btnGoogleLogin.addEventListener("click", startGoogleLogin);
+
+const btnGoogleConnect = document.getElementById("btn-google-connect");
+if (btnGoogleConnect) {
+  btnGoogleConnect.addEventListener("click", async () => {
+    if (!state.token) {
+      startGoogleLogin();
+      return;
+    }
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    try {
+      const res = await fetch(`/api/calendar/google/connect-url?tz=${encodeURIComponent(tz)}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${state.token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not start Google Calendar connection.");
+      window.location.href = data.url;
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+
+const btnGoogleSync = document.getElementById("btn-google-sync");
+if (btnGoogleSync) {
+  btnGoogleSync.addEventListener("click", async () => {
+    const startEl = document.getElementById("google-sync-start");
+    const endEl = document.getElementById("google-sync-end");
+    const daysEl = document.getElementById("google-sync-days");
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+    btnGoogleSync.disabled = true;
+    try {
+      const res = await fetch("/api/calendar/google/sync", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify({
+          days_ahead: parseInt(daysEl?.value || "14", 10),
+          window_start: startEl?.value || "08:00",
+          window_end: endEl?.value || "22:00",
+          timezone: tz,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to sync Google Calendar.");
+      showToast(data.message || "Google Calendar synced!", "success");
+      await loadAvailabilities();
+      if (state.selectedGroup) {
+        await loadGroupAvailability(state.selectedGroup.id);
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btnGoogleSync.disabled = false;
+    }
+  });
+}
+
+const btnGoogleDisconnect = document.getElementById("btn-google-disconnect");
+if (btnGoogleDisconnect) {
+  btnGoogleDisconnect.addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/calendar/google", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${state.token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to disconnect Google Calendar.");
+      if (state.currentUser) {
+        state.currentUser.google_connected = false;
+        renderDashboard(state.currentUser);
+      }
+      showToast(data.message || "Google Calendar disconnected.", "info");
+      await loadAvailabilities();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+
+// iCal (.ics) URL & File Sync Handlers
+const btnIcalSync = document.getElementById("btn-ical-sync");
+if (btnIcalSync) {
+  btnIcalSync.addEventListener("click", async () => {
+    const urlInput = document.getElementById("ical-url-input");
+    const startEl = document.getElementById("google-sync-start");
+    const endEl = document.getElementById("google-sync-end");
+    const daysEl = document.getElementById("google-sync-days");
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const icalUrl = urlInput?.value.trim() || null;
+
+    btnIcalSync.disabled = true;
+    try {
+      const res = await fetch("/api/calendar/ical/sync", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify({
+          ical_url: icalUrl,
+          days_ahead: parseInt(daysEl?.value || "14", 10),
+          window_start: startEl?.value || "08:00",
+          window_end: endEl?.value || "22:00",
+          timezone: tz,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to sync iCal feed.");
+      if (state.currentUser && icalUrl) {
+        state.currentUser.ical_connected = true;
+        renderDashboard(state.currentUser);
+      }
+      showToast(data.message || "iCal feed synced!", "success");
+      await loadAvailabilities();
+      if (state.selectedGroup) {
+        await loadGroupAvailability(state.selectedGroup.id);
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btnIcalSync.disabled = false;
+    }
+  });
+}
+
+const btnIcalUpload = document.getElementById("btn-ical-upload");
+const icalFileInput = document.getElementById("ical-file-input");
+if (btnIcalUpload && icalFileInput) {
+  btnIcalUpload.addEventListener("click", () => icalFileInput.click());
+  icalFileInput.addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const startEl = document.getElementById("google-sync-start");
+    const endEl = document.getElementById("google-sync-end");
+    const daysEl = document.getElementById("google-sync-days");
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("days_ahead", daysEl?.value || "14");
+    formData.append("window_start", startEl?.value || "08:00");
+    formData.append("window_end", endEl?.value || "22:00");
+    formData.append("timezone", tz);
+
+    try {
+      const res = await fetch("/api/calendar/ical/upload", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${state.token}` },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to import .ics file.");
+      showToast(data.message || "Imported .ics calendar!", "success");
+      await loadAvailabilities();
+      if (state.selectedGroup) {
+        await loadGroupAvailability(state.selectedGroup.id);
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      icalFileInput.value = "";
+    }
+  });
+}
+
+const btnIcalDisconnect = document.getElementById("btn-ical-disconnect");
+if (btnIcalDisconnect) {
+  btnIcalDisconnect.addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/calendar/ical", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${state.token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to disconnect iCal.");
+      if (state.currentUser) {
+        state.currentUser.ical_connected = false;
+        renderDashboard(state.currentUser);
+      }
+      showToast(data.message || "iCal disconnected.", "info");
+      await loadAvailabilities();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+
 function updateMapCategoryTabsUI(category, statusText = null) {
   const mapTabFood = document.getElementById("map-tab-food");
   const mapTabEnt = document.getElementById("map-tab-entertainment");
@@ -3602,6 +3836,7 @@ window.focusRecommendationOnMap = function (lat, lon, title) {
 
 // Boot application
 switchTab("login");
+checkGoogleOAuthParams();
 checkEmailVerificationParam();
 checkPasswordResetParam();
 checkExistingSession();
