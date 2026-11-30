@@ -1,0 +1,159 @@
+from datetime import date, datetime, time, timedelta, timezone
+
+from backend import ical_service
+from backend.auth import create_access_token
+from backend.models import Availability, User
+from tests.testing_db import TestingSessionLocal, client
+
+
+def _build_ics(events_block: str) -> bytes:
+    return (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Where-When//Test//EN\r\n"
+        f"{events_block}"
+        "END:VCALENDAR\r\n"
+    ).encode("utf-8")
+
+
+def _create_verified_user(username="ical_user", email="ical@example.com") -> int:
+    db = TestingSessionLocal()
+    user = User(
+        username=username,
+        email=email,
+        hashed_password="hashed_pw_placeholder",
+        is_active=True,
+        is_verified=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    uid = user.id
+    db.close()
+    return uid
+
+
+def test_extract_busy_periods_skips_transparent_and_expands_rrule():
+    tomorrow = datetime.now(timezone.utc).date() + timedelta(days=1)
+    day_str = tomorrow.strftime("%Y%m%d")
+
+    ics_bytes = _build_ics(
+        "BEGIN:VEVENT\r\n"
+        "UID:busy-recurring\r\n"
+        f"DTSTART:{day_str}T100000Z\r\n"
+        f"DTEND:{day_str}T120000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=2\r\n"
+        "SUMMARY:Daily Standup\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:free-transparent\r\n"
+        f"DTSTART:{day_str}T140000Z\r\n"
+        f"DTEND:{day_str}T150000Z\r\n"
+        "TRANSP:TRANSPARENT\r\n"
+        "SUMMARY:Reminder (Free)\r\n"
+        "END:VEVENT\r\n"
+    )
+
+    periods = ical_service.extract_busy_periods_from_ics(
+        ics_bytes=ics_bytes,
+        start_date=tomorrow,
+        end_date=tomorrow + timedelta(days=1),
+        tz_name="UTC",
+    )
+    assert len(periods) == 2
+
+
+def test_ical_url_sync_preserves_manual_and_disconnect_clears(monkeypatch):
+    uid = _create_verified_user()
+    tomorrow = datetime.now(timezone.utc).date() + timedelta(days=1)
+    day_str = tomorrow.strftime("%Y%m%d")
+
+    db = TestingSessionLocal()
+    db.add(
+        Availability(
+            user_id=uid,
+            date=tomorrow,
+            start_time=time(22, 0),
+            end_time=time(23, 0),
+            title="Manual Slot",
+            source="manual",
+        )
+    )
+    db.commit()
+    db.close()
+
+    ics_bytes = _build_ics(
+        "BEGIN:VEVENT\r\n"
+        "UID:meeting-1\r\n"
+        f"DTSTART:{day_str}T110000Z\r\n"
+        f"DTEND:{day_str}T130000Z\r\n"
+        "SUMMARY:Lunch Meeting\r\n"
+        "END:VEVENT\r\n"
+    )
+    monkeypatch.setattr(ical_service, "fetch_ics_bytes", lambda url: ics_bytes)
+
+    token = create_access_token(data={"sub": str(uid)})
+    headers = {"Authorization": f"Bearer {token}"}
+
+    res = client.post(
+        "/api/calendar/ical/sync",
+        json={
+            "ical_url": "webcal://calendar.google.com/calendar/ical/test/basic.ics",
+            "days_ahead": 3,
+            "window_start": "09:00",
+            "window_end": "17:00",
+            "timezone": "UTC",
+        },
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["synced_slots"] >= 2
+
+    slots = client.get("/api/availability", headers=headers).json()
+    tomorrow_ical = [s for s in slots if s["date"] == tomorrow.isoformat() and s["source"] == "ical"]
+    assert [(s["start_time"][:5], s["end_time"][:5]) for s in tomorrow_ical] == [
+        ("09:00", "11:00"),
+        ("13:00", "17:00"),
+    ]
+    assert any(s["source"] == "manual" and s["title"] == "Manual Slot" for s in slots)
+
+    # Disconnect removes iCal slots & saved URL, keeps manual slot
+    disc = client.delete("/api/calendar/ical", headers=headers)
+    assert disc.status_code == 200
+    after = client.get("/api/availability", headers=headers).json()
+    assert len(after) == 1
+    assert after[0]["source"] == "manual"
+
+
+def test_ical_file_upload_imports_free_slots():
+    uid = _create_verified_user(username="ical_uploader", email="upload@example.com")
+    tomorrow = datetime.now(timezone.utc).date() + timedelta(days=1)
+    day_str = tomorrow.strftime("%Y%m%d")
+
+    ics_bytes = _build_ics(
+        "BEGIN:VEVENT\r\n"
+        "UID:uploaded-1\r\n"
+        f"DTSTART:{day_str}T100000Z\r\n"
+        f"DTEND:{day_str}T120000Z\r\n"
+        "SUMMARY:Busy Block\r\n"
+        "END:VEVENT\r\n"
+    )
+
+    token = create_access_token(data={"sub": str(uid)})
+    headers = {"Authorization": f"Bearer {token}"}
+
+    res = client.post(
+        "/api/calendar/ical/upload",
+        files={"file": ("calendar.ics", ics_bytes, "text/calendar")},
+        data={"days_ahead": "2", "window_start": "08:00", "window_end": "16:00", "timezone": "UTC"},
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["synced_slots"] >= 2
+
+    slots = client.get("/api/availability", headers=headers).json()
+    tomorrow_ical = [s for s in slots if s["date"] == tomorrow.isoformat() and s["source"] == "ical"]
+    assert [(s["start_time"][:5], s["end_time"][:5]) for s in tomorrow_ical] == [
+        ("08:00", "10:00"),
+        ("12:00", "16:00"),
+    ]

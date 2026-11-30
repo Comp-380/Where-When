@@ -40,11 +40,24 @@ def initialize_database(db_engine=engine):
             "latitude": "FLOAT",
             "longitude": "FLOAT",
             "geocoded_address": "VARCHAR(255)",
+            "google_sub": "VARCHAR(255)",
+            "google_access_token": "VARCHAR(1024)",
+            "google_refresh_token": "VARCHAR(1024)",
+            "google_token_expires_at": "DATETIME",
+            "timezone": "VARCHAR(64) DEFAULT 'UTC'",
+            "last_calendar_sync_at": "DATETIME",
+            "ical_url": "VARCHAR(1024)",
         }
         with db_engine.begin() as connection:
             for col_name, col_type in profile_columns.items():
                 if col_name not in columns:
                     connection.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_type}"))
+
+    if "availabilities" in tables:
+        avail_columns = {column["name"] for column in inspector.get_columns("availabilities")}
+        if "source" not in avail_columns:
+            with db_engine.begin() as connection:
+                connection.execute(text("ALTER TABLE availabilities ADD COLUMN source VARCHAR(32) DEFAULT 'manual' NOT NULL"))
 
     if "groups" in tables:
         columns = {column["name"] for column in inspector.get_columns("groups")}

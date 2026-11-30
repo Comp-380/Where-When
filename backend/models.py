@@ -53,7 +53,14 @@ class User(Base):
     longitude = Column(Float, nullable=True)
     geocoded_address = Column(String(255), nullable=True)
     avatar_url = Column(String(255), nullable=True)
-    hashed_password = Column(String(255), nullable=False)
+    hashed_password = Column(String(255), nullable=True)
+    google_sub = Column(String(255), unique=True, index=True, nullable=True)
+    google_access_token = Column(String(1024), nullable=True)
+    google_refresh_token = Column(String(1024), nullable=True)
+    google_token_expires_at = Column(DateTime(timezone=True), nullable=True)
+    timezone = Column(String(64), default="UTC", nullable=True)
+    last_calendar_sync_at = Column(DateTime(timezone=True), nullable=True)
+    ical_url = Column(String(1024), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     is_verified = Column(Boolean, default=False, nullable=False)
     created_at = Column(
@@ -64,6 +71,14 @@ class User(Base):
 
     availabilities = relationship("Availability", back_populates="user", cascade="all, delete-orphan")
     group_memberships = relationship("GroupMember", back_populates="user", cascade="all, delete-orphan")
+
+    @property
+    def google_connected(self) -> bool:
+        return bool(self.google_sub or self.google_refresh_token)
+
+    @property
+    def ical_connected(self) -> bool:
+        return bool(self.ical_url)
 
     def __repr__(self):
         return f"<User id={self.id} username='{self.username}' email='{self.email}' is_verified={self.is_verified}>"
@@ -78,6 +93,7 @@ class Availability(Base):
     start_time = Column(Time, nullable=False)
     end_time = Column(Time, nullable=False)
     title = Column(String(100), default="Available")
+    source = Column(String(32), default="manual", nullable=False)
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

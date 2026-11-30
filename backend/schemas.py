@@ -76,6 +76,10 @@ class UserResponse(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     avatar_url: Optional[str] = None
+    google_connected: bool = False
+    ical_connected: bool = False
+    timezone: Optional[str] = "UTC"
+    last_calendar_sync_at: Optional[datetime] = None
     is_active: bool
     is_verified: bool
     created_at: datetime
@@ -139,9 +143,36 @@ class AvailabilityResponse(BaseModel):
     start_time: TimeType
     end_time: TimeType
     title: str
+    source: str = "manual"
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class GoogleCalendarSyncRequest(BaseModel):
+    days_ahead: int = Field(14, ge=1, le=60)
+    window_start: TimeType = Field(default=TimeType(8, 0))
+    window_end: TimeType = Field(default=TimeType(22, 0))
+    min_slot_minutes: int = Field(30, ge=15, le=240)
+    timezone: Optional[str] = Field(None, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.window_start >= self.window_end:
+            raise ValueError("Window start time must be before window end time.")
+        return self
+
+
+class GoogleCalendarSyncResponse(BaseModel):
+    synced_slots: int
+    start_date: DateType
+    end_date: DateType
+    timezone: str
+    message: str
+
+
+class IcalSyncRequest(GoogleCalendarSyncRequest):
+    ical_url: Optional[str] = Field(None, max_length=1024)
 
 
 # --- Group Schemas ---

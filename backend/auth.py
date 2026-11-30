@@ -42,8 +42,10 @@ def hash_password(password: str) -> str:
     return hashed.decode("utf-8")
 
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
+def verify_password(plain_password: str, hashed_password: Optional[str]) -> bool:
     """Verify a plain password against the stored bcrypt hash."""
+    if not hashed_password:
+        return False
     try:
         return bcrypt.checkpw(
             plain_password.encode("utf-8"),
@@ -51,6 +53,35 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         )
     except Exception:
         return False
+
+
+def create_oauth_state_token(
+    tz_name: Optional[str] = None,
+    link_user_id: Optional[int] = None,
+) -> str:
+    """Create a short-lived signed state token for OAuth CSRF protection."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "type": "google_oauth_state",
+        "tz": tz_name or "UTC",
+        "nonce": os.urandom(8).hex(),
+        "exp": now + timedelta(minutes=10),
+        "iat": now,
+    }
+    if link_user_id is not None:
+        payload["link_user_id"] = link_user_id
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def verify_oauth_state_token(state: str) -> Optional[dict]:
+    """Verify an OAuth state token and return its payload if valid."""
+    try:
+        payload = jwt.decode(state, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("type") != "google_oauth_state":
+            return None
+        return payload
+    except jwt.PyJWTError:
+        return None
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
@@ -159,7 +190,7 @@ def verify_password_reset_token(token: str, db: Session) -> Optional[User]:
         return None
 
     # Invalidate if password has already changed since token generation
-    if user.hashed_password[:16] != pwd_sig:
+    if not user.hashed_password or user.hashed_password[:16] != pwd_sig:
         return None
 
     return user
