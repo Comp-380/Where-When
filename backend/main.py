@@ -106,6 +106,7 @@ from backend.recommendation_service import (
     geocode_address,
     get_recommendations_for_poll,
 )
+from backend.weather_service import get_weather_for_date
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads" / "avatars"
@@ -2124,6 +2125,17 @@ if FRONTEND_DIR.exists():
 app.mount("/media/avatars", StaticFiles(directory=str(UPLOAD_DIR)), name="avatars")
 app.mount("/media/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads_media")
 
+@app.get(
+    "/api/weather",
+    summary="Fetch forecast weather data for a coordinate and hangout date",
+)
+async def get_weather(
+    lat: float = Query(..., ge=-90.0, le=90.0, description="Latitude"),
+    lon: float = Query(..., ge=-180.0, le=180.0, description="Longitude"),
+    target_date: date = Query(..., alias="date", description="Forecast date (YYYY-MM-DD)"),
+    current_user: User = Depends(get_current_user),
+):
+    return await get_weather_for_date(lat=lat, lon=lon, target_date=target_date)
 
 @app.get("/", include_in_schema=False)
 @app.get("/reset-password", include_in_schema=False)
