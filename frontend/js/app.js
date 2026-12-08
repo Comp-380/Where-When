@@ -2869,6 +2869,7 @@ const recSourceText = document.getElementById("rec-source-text");
 const recBudgetPills = document.getElementById("rec-budget-pills");
 const recDistanceFilter = document.getElementById("rec-distance-filter");
 const recWithinLimitsCheck = document.getElementById("rec-within-limits-check");
+const recWeatherSuitableCheck = document.getElementById("rec-weather-suitable-check");
 const recSortFilter = document.getElementById("rec-sort-filter");
 
 state.activeRecPoll = null;
@@ -2878,12 +2879,19 @@ state.recFilters = {
   budget: "all",
   maxDistance: null,
   withinLimitsOnly: true,
+  weatherSuitableOnly: false,
   sortBy: "recommended",
 };
 
 window.toggleWithinLimitsFilter = function (val) {
   if (recWithinLimitsCheck) recWithinLimitsCheck.checked = Boolean(val);
   if (state.recFilters) state.recFilters.withinLimitsOnly = Boolean(val);
+  applyRecFilters();
+};
+
+window.toggleWeatherSuitableFilter = function (val) {
+  if (recWeatherSuitableCheck) recWeatherSuitableCheck.checked = Boolean(val);
+  if (state.recFilters) state.recFilters.weatherSuitableOnly = Boolean(val);
   applyRecFilters();
 };
 
@@ -2903,6 +2911,9 @@ window.applyRecFilterChange = function () {
   }
   if (recWithinLimitsCheck) {
     state.recFilters.withinLimitsOnly = Boolean(recWithinLimitsCheck.checked);
+  }
+  if (recWeatherSuitableCheck) {
+    state.recFilters.weatherSuitableOnly = Boolean(recWeatherSuitableCheck.checked);
   }
   if (recSortFilter) {
     state.recFilters.sortBy = recSortFilter.value.trim() || "recommended";
@@ -3015,6 +3026,19 @@ window.loadPollRecommendations = async function (category) {
         throw new Error(err.detail || "Failed to load recommendations.");
       }
       data = await res.json();
+      if (!data.weather && state.activeRecPoll && state.activeRecPoll.dateStr) {
+        const lat = data.midpoint_lat ?? 34.2381;
+        const lon = data.midpoint_lon ?? -118.5282;
+        try {
+          const wRes = await fetch(
+            `/api/weather?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&date=${encodeURIComponent(state.activeRecPoll.dateStr)}`,
+            { headers: { Authorization: `Bearer ${state.token}` } }
+          );
+          if (wRes.ok) {
+            data.weather = await wRes.json();
+          }
+        } catch (_) {}
+      }
       state.recCache[cacheKey] = data;
     }
     if (!state.selectedGroup || state.selectedGroup.id !== groupId) return;
@@ -3073,6 +3097,46 @@ function renderRecommendationsList(data) {
     }
   }
 
+  const weatherBanner = document.getElementById("rec-weather-banner");
+  const weatherIconEl = document.getElementById("rec-weather-icon");
+  const weatherSummaryEl = document.getElementById("rec-weather-summary");
+  const weatherAdviceEl = document.getElementById("rec-weather-advice-text");
+
+  const rawWeather = data.weather || null;
+  let isWeatherInclement = false;
+  if (weatherBanner && rawWeather) {
+    const cond = rawWeather.condition || rawWeather.weather_condition || rawWeather.summary || rawWeather.description || "Forecast Available";
+    const tempVal = rawWeather.temperature_f ?? rawWeather.temp_f ?? rawWeather.temp_max_f ?? rawWeather.temperature ?? null;
+    const precipVal = Number(rawWeather.precipitation_probability ?? rawWeather.precip_prob ?? rawWeather.rain_probability ?? 0);
+    const condLower = String(cond).toLowerCase();
+    isWeatherInclement = Boolean(
+      rawWeather.is_inclement ||
+      /(rain|drizzle|shower|storm|thunder|snow|sleet|hail|fog)/i.test(condLower) ||
+      precipVal >= 40 ||
+      (tempVal != null && (Number(tempVal) < 45 || Number(tempVal) > 95))
+    );
+
+    weatherBanner.classList.remove("hidden");
+    weatherBanner.classList.toggle("caution", isWeatherInclement);
+    if (weatherIconEl) {
+      weatherIconEl.textContent = rawWeather.icon || (isWeatherInclement ? "🌧️" : "☀️");
+    }
+    if (weatherSummaryEl) {
+      const tempPart = tempVal != null ? ` • ${Math.round(Number(tempVal))}°F` : "";
+      const precipPart = precipVal > 0 ? ` • ${Math.round(precipVal)}% precip` : "";
+      weatherSummaryEl.textContent = `${cond}${tempPart}${precipPart}`;
+    }
+    if (weatherAdviceEl) {
+      weatherAdviceEl.textContent = rawWeather.advice || (
+        isWeatherInclement
+          ? "🏠 Prioritizing indoor venues"
+          : "☀️ Great for outdoor & indoor venues"
+      );
+    }
+  } else if (weatherBanner) {
+    weatherBanner.classList.add("hidden");
+  }
+
   // Status pill: clearly show whether strict limit filtering is active
   const limitStatusPill = document.getElementById("rec-limit-status-pill");
   if (limitStatusPill) {
@@ -3110,6 +3174,29 @@ function renderRecommendationsList(data) {
     items = items.filter((item) => item.all_within_limit === true);
   }
 
+const outdoorRegex = /(mini golf|golf|park|trail|hike|hiking|beach|outdoor|zoo|botanical|stadium|amphitheater|kayak|bike|picnic|garden)/i;
+  items = items.map((item) => {
+    const isOutdoor = typeof item.is_outdoor === "boolean"
+      ? item.is_outdoor
+      : outdoorRegex.test(`${item.title || ""} ${item.subcategory || ""}`);
+    const weatherSuitable = typeof item.weather_suitable === "boolean"
+      ? item.weather_suitable
+      : (isWeatherInclement ? !isOutdoor : true);
+    let weatherBadge = item.weather_badge || "";
+    if (!weatherBadge) {
+      if (isWeatherInclement) {
+        weatherBadge = isOutdoor ? "⚠️ Outdoor — Check Forecast" : "🏠 Indoor Pick (Weather-Safe)";
+      } else {
+        weatherBadge = isOutdoor ? "☀️ Great Weather for Outdoors" : "🌤️ Indoor / All-Weather";
+      }
+    }
+    return { ...item, is_outdoor: isOutdoor, weather_suitable: weatherSuitable, weather_badge: weatherBadge };
+  });
+
+  if (state.recFilters && state.recFilters.weatherSuitableOnly) {
+    items = items.filter((item) => item.weather_suitable === true);
+  }
+
   // Apply Sorting
   const sortBy = (state.recFilters && state.recFilters.sortBy) || "recommended";
   if (sortBy === "distance") {
@@ -3120,6 +3207,9 @@ function renderRecommendationsList(data) {
     items.sort((a, b) => ((a.price_tier ?? 2) - (b.price_tier ?? 2)) || a.avg_distance_miles - b.avg_distance_miles);
   } else {
     items.sort((a, b) => {
+      if (a.weather_suitable !== b.weather_suitable) {
+        return a.weather_suitable ? -1 : 1;
+      }
       if (a.all_within_limit !== b.all_within_limit) {
         return a.all_within_limit ? -1 : 1;
       }
@@ -3220,6 +3310,11 @@ function renderRecommendationsList(data) {
 
     const eventBadge = item.item_type === "event"
       ? `<span class="rec-badge-event">🎟 ${escapeHtml(item.event_time || "Live Event")}</span>`
+      : "";
+
+    const weatherTagClass = !item.weather_suitable ? "caution" : (item.is_outdoor ? "ideal" : "indoor");
+    const weatherBadgeHtml = item.weather_badge
+      ? `<span class="rec-weather-tag ${weatherTagClass}">${escapeHtml(item.weather_badge)}</span>`
       : "";
 
     const commutePills = (item.user_distances || []).map((ud) => {
@@ -3340,6 +3435,7 @@ function renderRecommendationsList(data) {
               ${sourceBadge}
               ${openBadge}
               ${eventBadge}
+              ${weatherBadgeHtml}
             </div>
             <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 0.2rem;">
               <span style="color: #fbbf24; font-weight: 600;">${ratingStars}</span><span style="color: var(--text-muted);">${escapeHtml(reviewCountText)}</span> • <span style="color: var(--text-secondary);">${escapeHtml(item.subcategory)}</span>

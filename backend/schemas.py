@@ -1,6 +1,6 @@
 import re
 from datetime import date as DateType, time as TimeType, datetime
-from typing import Optional, List
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
@@ -419,6 +419,9 @@ class RecommendationItem(BaseModel):
     match_reasons: List[str] = []
     # SCRUM-52: List of customer reviews
     reviews: List[ActivityReview] = []
+    is_outdoor: bool = False
+    weather_suitable: bool = True
+    weather_badge: Optional[str] = None
     is_mock: bool = False
     source: str = "Live"
 
@@ -438,4 +441,5 @@ class PollRecommendationsResponse(BaseModel):
     missing_address_users: List[str] = []
     is_mock_data: bool = False
     data_source_notice: Optional[str] = None
+    weather: Optional[Dict[str, Any]] = None
     items: List[RecommendationItem] = []

@@ -6,6 +6,127 @@ from typing import Dict, List, Optional, Tuple, Any
 import httpx
 
 try:
+    from backend.weather_service import get_weather_for_date
+except Exception:
+    get_weather_for_date = None
+
+
+OUTDOOR_KEYWORDS = (
+    "mini golf", "golf", "park", "trail", "hike", "hiking", "beach",
+    "outdoor", "zoo", "botanical", "stadium", "amphitheater", "kayak",
+    "bike", "cycling", "picnic", "garden", "fair", "festival", "patio",
+)
+
+INCLEMENT_KEYWORDS = (
+    "rain", "drizzle", "shower", "storm", "thunder", "snow",
+    "sleet", "hail", "blizzard", "squall", "fog", "heavy",
+)
+
+
+def classify_is_outdoor(title: str, subcategory: str, category: str) -> bool:
+    """Determine whether an activity or venue is primarily outdoors."""
+    combined = f"{title} {subcategory} {category}".lower()
+    return any(kw in combined for kw in OUTDOOR_KEYWORDS)
+
+
+def normalize_weather_forecast(raw_weather: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Normalize weather_service.get_weather_for_date output for recommendation scoring."""
+    if not raw_weather or not isinstance(raw_weather, dict):
+        return None
+
+    condition = (
+        raw_weather.get("condition")
+        or raw_weather.get("weather_condition")
+        or raw_weather.get("summary")
+        or raw_weather.get("description")
+        or raw_weather.get("weather_description")
+        or "Partly Cloudy"
+    )
+    temp_f = (
+        raw_weather.get("temperature_f")
+        if raw_weather.get("temperature_f") is not None
+        else raw_weather.get("temp_f")
+        if raw_weather.get("temp_f") is not None
+        else raw_weather.get("temp_max_f")
+        if raw_weather.get("temp_max_f") is not None
+        else raw_weather.get("temperature")
+    )
+    precip_prob = (
+        raw_weather.get("precipitation_probability")
+        if raw_weather.get("precipitation_probability") is not None
+        else raw_weather.get("precip_prob")
+        if raw_weather.get("precip_prob") is not None
+        else raw_weather.get("rain_probability")
+        if raw_weather.get("rain_probability") is not None
+        else 0
+    )
+
+    try:
+        temp_val = float(temp_f) if temp_f is not None else None
+    except (TypeError, ValueError):
+        temp_val = None
+
+    try:
+        precip_val = float(precip_prob)
+    except (TypeError, ValueError):
+        precip_val = 0.0
+
+    cond_lower = str(condition).lower()
+    is_inclement = (
+        bool(raw_weather.get("is_inclement"))
+        or any(kw in cond_lower for kw in INCLEMENT_KEYWORDS)
+        or precip_val >= 40.0
+        or (temp_val is not None and (temp_val < 45.0 or temp_val > 95.0))
+    )
+
+    icon = "🌧️" if any(k in cond_lower for k in ("rain", "drizzle", "shower")) else (
+        "⛈️" if any(k in cond_lower for k in ("storm", "thunder")) else (
+            "❄️" if any(k in cond_lower for k in ("snow", "sleet", "hail")) else (
+                "☀️" if any(k in cond_lower for k in ("clear", "sun")) else "⛅"
+            )
+        )
+    )
+
+    temp_label = f"{round(temp_val)}°F" if temp_val is not None else ""
+    precip_label = f" • {round(precip_val)}% precip" if precip_val > 0 else ""
+    summary_text = f"{condition}" + (f" ({temp_label}{precip_label})" if (temp_label or precip_label) else "")
+
+    advice = (
+        "Inclement weather expected — prioritizing indoor activities & dining."
+        if is_inclement
+        else "Favorable weather — great conditions for both outdoor & indoor activities."
+    )
+
+    return {
+        "condition": condition,
+        "temperature_f": temp_val,
+        "precipitation_probability": precip_val,
+        "is_inclement": is_inclement,
+        "icon": icon,
+        "summary_text": summary_text,
+        "advice": advice,
+    }
+
+
+def evaluate_item_weather_fit(
+    weather: Optional[Dict[str, Any]], is_outdoor: bool
+) -> Tuple[bool, str, Optional[str]]:
+    """Return (weather_suitable, weather_badge, match_reason_pill)."""
+    if not weather:
+        if is_outdoor:
+            return True, "🌳 Outdoor Venue", None
+        return True, "🏠 Indoor Venue", None
+
+    if weather.get("is_inclement", False):
+        if is_outdoor:
+            return False, "⚠️ Outdoor — Check Forecast", None
+        return True, "🏠 Indoor Pick (Weather-Safe)", "🏠 Weather-Safe Indoor"
+
+    if is_outdoor:
+        return True, "☀️ Great Weather for Outdoors", "☀️ Ideal Outdoor Weather"
+    return True, "🌤️ Weather-Friendly Indoor", None
+
+try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
@@ -1333,6 +1454,7 @@ async def get_recommendations_for_poll(
     budget: Optional[str] = None,
     max_distance: Optional[float] = None,
     within_limits_only: bool = False,
+    weather_friendly_only: bool = False,
     sort_by: str = "recommended",
 ) -> Dict[str, Any]:
     """
@@ -1348,6 +1470,14 @@ async def get_recommendations_for_poll(
     ]
 
     mid_lat, mid_lon = compute_group_centroid(valid_coords)
+
+    weather_info = None
+    if get_weather_for_date is not None:
+        try:
+            raw_w = await get_weather_for_date(lat=mid_lat, lon=mid_lon, target_date=slot_date)
+            weather_info = normalize_weather_forecast(raw_w)
+        except Exception:
+            weather_info = None
 
     max_distances = [
         m.get("max_travel_distance") or 25 for m in members_with_coords
@@ -1400,6 +1530,17 @@ async def get_recommendations_for_poll(
         plat = item.get("lat", mid_lat)
         plon = item.get("lon", mid_lon)
         dist_from_midpoint = haversine_miles(mid_lat, mid_lon, plat, plon)
+
+        is_outdoor = classify_is_outdoor(
+            item.get("title", ""),
+            item.get("subcategory", ""),
+            item.get("category", ""),
+        )
+        weather_suitable, weather_badge, weather_reason = evaluate_item_weather_fit(
+            weather_info, is_outdoor
+        )
+        if weather_friendly_only and not weather_suitable:
+            continue
 
         user_distances = []
         all_within_limit = True
@@ -1506,6 +1647,10 @@ async def get_recommendations_for_poll(
         if item.get("is_open_confirmed"):
             match_reasons.append("⏱ Verified open")
 
+        reasons = list(item.get("match_reasons") or [])
+        if weather_reason and weather_reason not in reasons:
+            reasons.insert(0, weather_reason)
+
         scored_items.append({
             "id": str(item["id"]),
             "title": item["title"],
@@ -1537,6 +1682,9 @@ async def get_recommendations_for_poll(
             "user_distances": user_distances,
             "match_reasons": match_reasons,
             "reviews": reviews_list,
+            "is_outdoor": is_outdoor,
+            "weather_suitable": weather_suitable,
+            "weather_badge": weather_badge,
             "is_mock": item.get("is_mock", False),
             "source": item.get("source", "Live"),
         })
@@ -1556,12 +1704,13 @@ async def get_recommendations_for_poll(
         )
     else:  # "recommended"
         scored_items.sort(
-            key=lambda x: (
-                0 if x["all_within_limit"] else 1,
-                -(x["rating"] or 0),
-                x["avg_distance_miles"],
-            )
+        key=lambda x: (
+            0 if x["weather_suitable"] else 1,
+            0 if x["all_within_limit"] else 1,
+            -(x["rating"] or 0),
+            x["avg_distance_miles"],
         )
+    )
 
     is_mock_dataset = any(item.get("is_mock", False) for item in raw_items)
     notice = (
@@ -1576,16 +1725,12 @@ async def get_recommendations_for_poll(
         "poll_id": poll_id,
         "group_id": group_id,
         "category": category,
-        "budget": budget,
-        "max_distance": max_distance,
-        "within_limits_only": within_limits_only,
-        "sort_by": sort_by,
-        "total_found": len(scored_items),
-        "midpoint_address": midpoint_human_addr,
         "midpoint_lat": mid_lat,
         "midpoint_lon": mid_lon,
+        "midpoint_address": f"{round(mid_lat, 4)}° N, {round(abs(mid_lon), 4)}° W",
         "missing_address_users": missing_address_users,
         "is_mock_data": is_mock_dataset,
         "data_source_notice": notice,
+        "weather": weather_info,
         "items": scored_items,
     }
