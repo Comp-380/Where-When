@@ -86,6 +86,28 @@ def initialize_database(db_engine=engine):
             with db_engine.begin() as connection:
                 connection.execute(text("ALTER TABLE hangout_polls ADD COLUMN is_deleted BOOLEAN DEFAULT 0"))
 
+    if "users" in tables and "user_ical_calendars" in inspector.get_table_names():
+        SessionClass = sessionmaker(bind=db_engine)
+        with SessionClass() as session:
+            try:
+                legacy_users = session.query(models.User).filter(
+                    models.User.ical_url.isnot(None),
+                    models.User.ical_url != "",
+                ).all()
+                for legacy_user in legacy_users:
+                    if not legacy_user.ical_calendars:
+                        session.add(
+                            models.UserIcalCalendar(
+                                user_id=legacy_user.id,
+                                name="Primary",
+                                url=legacy_user.ical_url,
+                                last_synced_at=legacy_user.last_calendar_sync_at,
+                            )
+                        )
+                session.commit()
+            except Exception:
+                session.rollback()
+
 
 def get_db():
     """Dependency that yields a database session and ensures it closes."""

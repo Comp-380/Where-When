@@ -56,10 +56,11 @@ from backend.google_calendar_service import (
     is_google_oauth_configured,
     sync_google_calendar_for_user,
 )
-from backend.ical_service import sync_ical_for_user
+from backend.ical_service import remove_ical_calendar_for_user, sync_ical_for_user
 from backend.database import Base, SessionLocal, engine, get_db, initialize_database
 from backend.models import (
     User,
+    UserIcalCalendar,
     Availability,
     Group,
     GroupMember,
@@ -78,6 +79,7 @@ from backend.schemas import (
     ForgotPasswordRequest,
     GoogleCalendarSyncRequest,
     GoogleCalendarSyncResponse,
+    IcalCalendarResponse,
     IcalSyncRequest,
     GroupAvailabilityResponse,
     GroupCreate,
@@ -1997,17 +1999,34 @@ def disconnect_google_calendar(
     return MessageResponse(message="Google Calendar disconnected and synced slots removed.")
 
 
+@app.get(
+    "/api/calendar/ical",
+    response_model=List[IcalCalendarResponse],
+    summary="List connected iCal (.ics) calendars for the current user",
+)
+def list_ical_calendars(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(UserIcalCalendar)
+        .filter(UserIcalCalendar.user_id == current_user.id)
+        .order_by(UserIcalCalendar.id)
+        .all()
+    )
+
+
 @app.post(
     "/api/calendar/ical/sync",
     response_model=GoogleCalendarSyncResponse,
-    summary="Sync availability from an iCal (.ics) feed URL",
+    summary="Sync availability from one or all iCal (.ics) feed URLs",
 )
 def sync_ical_url(
     sync_in: IcalSyncRequest = IcalSyncRequest(),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if not sync_in.ical_url and not current_user.ical_url:
+    if not sync_in.ical_url and not current_user.ical_url and not current_user.ical_calendars:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Please provide an iCal (.ics) feed URL.",
@@ -2017,6 +2036,7 @@ def sync_ical_url(
             db=db,
             user=current_user,
             ical_url=sync_in.ical_url,
+            calendar_name=sync_in.name,
             days_ahead=sync_in.days_ahead,
             window_start=sync_in.window_start,
             window_end=sync_in.window_end,
@@ -2047,6 +2067,7 @@ def sync_ical_url(
 )
 async def upload_ical_file(
     file: UploadFile = File(...),
+    name: Optional[str] = Form(None),
     days_ahead: int = Form(14, ge=1, le=60),
     window_start: time = Form(time(8, 0)),
     window_end: time = Form(time(22, 0)),
@@ -2066,11 +2087,15 @@ async def upload_ical_file(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded .ics file is empty.",
         )
+    cal_name = (name or "").strip() or (
+        file.filename[:-4] if file.filename and file.filename.lower().endswith(".ics") else file.filename
+    )
     try:
         count, start_date, end_date, tz_str = sync_ical_for_user(
             db=db,
             user=current_user,
             ics_bytes=ics_bytes,
+            calendar_name=cal_name,
             days_ahead=days_ahead,
             window_start=window_start,
             window_end=window_end,
@@ -2093,9 +2118,34 @@ async def upload_ical_file(
 
 
 @app.delete(
+    "/api/calendar/ical/{calendar_id}",
+    response_model=MessageResponse,
+    summary="Remove a specific iCal calendar and recompute iCal availability",
+)
+def delete_ical_calendar(
+    calendar_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        removed = remove_ical_calendar_for_user(db=db, user=current_user, calendar_id=calendar_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Removed calendar, but failed to re-sync remaining iCal feeds: {exc}",
+        )
+    if removed is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="iCal calendar not found.",
+        )
+    return MessageResponse(message="iCal calendar removed and availability updated.")
+
+
+@app.delete(
     "/api/calendar/ical",
     response_model=MessageResponse,
-    summary="Disconnect saved iCal URL and remove iCal-synced availability slots",
+    summary="Disconnect all saved iCal calendars and remove iCal-synced availability slots",
 )
 def disconnect_ical_calendar(
     current_user: User = Depends(get_current_user),
@@ -2104,6 +2154,9 @@ def disconnect_ical_calendar(
     db.query(Availability).filter(
         Availability.user_id == current_user.id,
         Availability.source == "ical",
+    ).delete(synchronize_session=False)
+    db.query(UserIcalCalendar).filter(
+        UserIcalCalendar.user_id == current_user.id,
     ).delete(synchronize_session=False)
     current_user.ical_url = None
     db.commit()

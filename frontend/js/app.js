@@ -863,6 +863,7 @@ function renderDashboard(user) {
   if (btnIcalDisconnect) {
     btnIcalDisconnect.classList.toggle("hidden", !user.ical_connected);
   }
+  renderIcalCalendars(user.ical_calendars || []);
 }
 
 // Logout Handler
@@ -3461,15 +3462,91 @@ if (btnGoogleDisconnect) {
 }
 
 // iCal (.ics) URL & File Sync Handlers
+function renderIcalCalendars(calendars) {
+  const listEl = document.getElementById("ical-calendars-list");
+  const btnIcalDisconnect = document.getElementById("btn-ical-disconnect");
+  if (!listEl) return;
+
+  const items = Array.isArray(calendars) ? calendars : [];
+  if (btnIcalDisconnect) {
+    btnIcalDisconnect.classList.toggle("hidden", items.length === 0 && !(state.currentUser?.ical_connected));
+  }
+  if (items.length === 0) {
+    listEl.innerHTML = "";
+    listEl.classList.add("hidden");
+    return;
+  }
+
+  listEl.classList.remove("hidden");
+  listEl.innerHTML = items
+    .map((cal) => {
+      const badge = cal.source_type === "url" ? "URL" : ".ics";
+      return `
+        <span style="display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.55rem; border-radius: 999px; font-size: 0.76rem; background: rgba(168,85,247,0.14); border: 1px solid rgba(168,85,247,0.35); color: inherit;">
+          <span>${escapeHtml(cal.name || "Calendar")}</span>
+          <span style="font-size: 0.65rem; opacity: 0.75;">(${badge})</span>
+          <button type="button" class="btn-remove-ical-cal" data-cal-id="${cal.id}" title="Remove calendar" style="background: none; border: none; color: inherit; cursor: pointer; padding: 0 0.15rem; font-size: 0.85rem; line-height: 1; opacity: 0.8;">&times;</button>
+        </span>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".btn-remove-ical-cal").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const calId = btn.getAttribute("data-cal-id");
+      if (!calId) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/calendar/ical/${calId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${state.token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to remove iCal calendar.");
+        showToast(data.message || "Calendar removed.", "info");
+        await loadIcalCalendars();
+        await loadAvailabilities();
+        if (state.selectedGroup) {
+          await loadGroupAvailability(state.selectedGroup.id);
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+async function loadIcalCalendars() {
+  if (!state.token) return;
+  try {
+    const res = await fetch("/api/calendar/ical", {
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    if (!res.ok) return;
+    const calendars = await res.json();
+    if (state.currentUser) {
+      state.currentUser.ical_calendars = calendars;
+      state.currentUser.ical_connected = calendars.length > 0;
+    }
+    renderIcalCalendars(calendars);
+  } catch (_) {
+    // Ignore transient fetch errors
+  }
+}
+
 const btnIcalSync = document.getElementById("btn-ical-sync");
 if (btnIcalSync) {
   btnIcalSync.addEventListener("click", async () => {
+    const nameInput = document.getElementById("ical-name-input");
     const urlInput = document.getElementById("ical-url-input");
     const startEl = document.getElementById("google-sync-start");
     const endEl = document.getElementById("google-sync-end");
     const daysEl = document.getElementById("google-sync-days");
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const icalUrl = urlInput?.value.trim() || null;
+    const calName = nameInput?.value.trim() || null;
 
     btnIcalSync.disabled = true;
     try {
@@ -3481,6 +3558,7 @@ if (btnIcalSync) {
         },
         body: JSON.stringify({
           ical_url: icalUrl,
+          name: calName,
           days_ahead: parseInt(daysEl?.value || "14", 10),
           window_start: startEl?.value || "08:00",
           window_end: endEl?.value || "22:00",
@@ -3489,10 +3567,11 @@ if (btnIcalSync) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to sync iCal feed.");
-      if (state.currentUser && icalUrl) {
-        state.currentUser.ical_connected = true;
-        renderDashboard(state.currentUser);
+      if (icalUrl) {
+        if (urlInput) urlInput.value = "";
+        if (nameInput) nameInput.value = "";
       }
+      await loadIcalCalendars();
       showToast(data.message || "iCal feed synced!", "success");
       await loadAvailabilities();
       if (state.selectedGroup) {
@@ -3513,6 +3592,7 @@ if (btnIcalUpload && icalFileInput) {
   icalFileInput.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    const nameInput = document.getElementById("ical-name-input");
     const startEl = document.getElementById("google-sync-start");
     const endEl = document.getElementById("google-sync-end");
     const daysEl = document.getElementById("google-sync-days");
@@ -3520,6 +3600,9 @@ if (btnIcalUpload && icalFileInput) {
 
     const formData = new FormData();
     formData.append("file", file);
+    if (nameInput?.value.trim()) {
+      formData.append("name", nameInput.value.trim());
+    }
     formData.append("days_ahead", daysEl?.value || "14");
     formData.append("window_start", startEl?.value || "08:00");
     formData.append("window_end", endEl?.value || "22:00");
@@ -3533,6 +3616,8 @@ if (btnIcalUpload && icalFileInput) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to import .ics file.");
+      if (nameInput) nameInput.value = "";
+      await loadIcalCalendars();
       showToast(data.message || "Imported .ics calendar!", "success");
       await loadAvailabilities();
       if (state.selectedGroup) {
@@ -3558,6 +3643,7 @@ if (btnIcalDisconnect) {
       if (!res.ok) throw new Error(data.detail || "Failed to disconnect iCal.");
       if (state.currentUser) {
         state.currentUser.ical_connected = false;
+        state.currentUser.ical_calendars = [];
         renderDashboard(state.currentUser);
       }
       showToast(data.message || "iCal disconnected.", "info");

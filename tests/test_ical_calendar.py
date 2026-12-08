@@ -157,3 +157,124 @@ def test_ical_file_upload_imports_free_slots():
         ("08:00", "10:00"),
         ("12:00", "16:00"),
     ]
+
+
+def test_multiple_ical_calendars_merge_busy_and_individual_delete(monkeypatch):
+    uid = _create_verified_user(username="multi_ical", email="multi_ical@example.com")
+    tomorrow = datetime.now(timezone.utc).date() + timedelta(days=1)
+    day_str = tomorrow.strftime("%Y%m%d")
+
+    personal_ics = _build_ics(
+        "BEGIN:VEVENT\r\n"
+        "UID:personal-1\r\n"
+        f"DTSTART:{day_str}T100000Z\r\n"
+        f"DTEND:{day_str}T113000Z\r\n"
+        "SUMMARY:Dentist\r\n"
+        "END:VEVENT\r\n"
+    )
+    work_ics = _build_ics(
+        "BEGIN:VEVENT\r\n"
+        "UID:work-1\r\n"
+        f"DTSTART:{day_str}T110000Z\r\n"
+        f"DTEND:{day_str}T130000Z\r\n"
+        "SUMMARY:Sprint Review\r\n"
+        "END:VEVENT\r\n"
+    )
+    side_ics = _build_ics(
+        "BEGIN:VEVENT\r\n"
+        "UID:side-1\r\n"
+        f"DTSTART:{day_str}T150000Z\r\n"
+        f"DTEND:{day_str}T160000Z\r\n"
+        "SUMMARY:Gym\r\n"
+        "END:VEVENT\r\n"
+    )
+
+    feeds = {
+        "https://example.com/personal.ics": personal_ics,
+        "https://example.com/work.ics": work_ics,
+    }
+    monkeypatch.setattr(ical_service, "fetch_ics_bytes", lambda url: feeds[url])
+
+    token = create_access_token(data={"sub": str(uid)})
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Add Personal URL calendar
+    res1 = client.post(
+        "/api/calendar/ical/sync",
+        json={
+            "name": "Personal",
+            "ical_url": "https://example.com/personal.ics",
+            "days_ahead": 2,
+            "window_start": "09:00",
+            "window_end": "17:00",
+            "timezone": "UTC",
+        },
+        headers=headers,
+    )
+    assert res1.status_code == 200, res1.text
+
+    # 2. Add Work URL calendar (overlapping busy 11:00-13:00 with Personal 10:00-11:30 -> busy 10:00-13:00)
+    res2 = client.post(
+        "/api/calendar/ical/sync",
+        json={
+            "name": "Work",
+            "ical_url": "https://example.com/work.ics",
+            "days_ahead": 2,
+            "window_start": "09:00",
+            "window_end": "17:00",
+            "timezone": "UTC",
+        },
+        headers=headers,
+    )
+    assert res2.status_code == 200, res2.text
+
+    # 3. Upload a third .ics calendar (busy 15:00-16:00)
+    res3 = client.post(
+        "/api/calendar/ical/upload",
+        files={"file": ("fitness.ics", side_ics, "text/calendar")},
+        data={"name": "Fitness", "days_ahead": "2", "window_start": "09:00", "window_end": "17:00", "timezone": "UTC"},
+        headers=headers,
+    )
+    assert res3.status_code == 200, res3.text
+
+    # Verify list endpoint returns all 3 calendars
+    cals = client.get("/api/calendar/ical", headers=headers).json()
+    assert [(c["name"], c["source_type"]) for c in cals] == [
+        ("Personal", "url"),
+        ("Work", "url"),
+        ("Fitness", "upload"),
+    ]
+
+    # Merged free slots in [09:00, 17:00] excluding 10:00-13:00 and 15:00-16:00
+    slots = client.get("/api/availability", headers=headers).json()
+    tomorrow_ical = [s for s in slots if s["date"] == tomorrow.isoformat() and s["source"] == "ical"]
+    assert [(s["start_time"][:5], s["end_time"][:5]) for s in tomorrow_ical] == [
+        ("09:00", "10:00"),
+        ("13:00", "15:00"),
+        ("16:00", "17:00"),
+    ]
+
+    # 4. Delete Work calendar -> Personal (10:00-11:30) and Fitness (15:00-16:00) remain
+    work_id = cals[1]["id"]
+    del_res = client.delete(f"/api/calendar/ical/{work_id}", headers=headers)
+    assert del_res.status_code == 200, del_res.text
+
+    # Re-sync with remaining calendars using same window to verify Work is gone
+    res_resync = client.post(
+        "/api/calendar/ical/sync",
+        json={"days_ahead": 2, "window_start": "09:00", "window_end": "17:00", "timezone": "UTC"},
+        headers=headers,
+    )
+    assert res_resync.status_code == 200, res_resync.text
+
+    slots_after = client.get("/api/availability", headers=headers).json()
+    tomorrow_after = [s for s in slots_after if s["date"] == tomorrow.isoformat() and s["source"] == "ical"]
+    assert [(s["start_time"][:5], s["end_time"][:5]) for s in tomorrow_after] == [
+        ("09:00", "10:00"),
+        ("11:30", "15:00"),
+        ("16:00", "17:00"),
+    ]
+
+    # Deleting missing calendar returns 404
+    missing_res = client.delete("/api/calendar/ical/999999", headers=headers)
+    assert missing_res.status_code == 404
