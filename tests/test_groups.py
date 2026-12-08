@@ -274,3 +274,123 @@ def test_join_and_leave_unauthorized():
 
     res_leave = client.post("/api/groups/1/leave")
     assert res_leave.status_code == 401
+
+
+def test_update_group_description_owner_and_non_owner():
+    _, alice_token = create_user_and_token("alice_upd", "alice_upd@example.com")
+    _, bob_token = create_user_and_token("bob_upd", "bob_upd@example.com")
+
+    create_res = client.post(
+        "/api/groups",
+        json={"name": "Weekend Crew", "description": "Initial desc"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert create_res.status_code == 201
+    group = create_res.json()
+    group_id = group["id"]
+
+    # Bob joins the group
+    join_res = client.post(
+        "/api/groups/join",
+        json={"invite_code": group["invite_code"]},
+        headers={"Authorization": f"Bearer {bob_token}"},
+    )
+    assert join_res.status_code == 200
+
+    # Non-owner cannot update description
+    bob_res = client.patch(
+        f"/api/groups/{group_id}",
+        json={"description": "Hacked desc"},
+        headers={"Authorization": f"Bearer {bob_token}"},
+    )
+    assert bob_res.status_code == 403
+
+    # Owner can update description
+    upd_res = client.patch(
+        f"/api/groups/{group_id}",
+        json={"description": "  Updated hangout description  "},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert upd_res.status_code == 200, upd_res.text
+    updated = upd_res.json()
+    assert updated["description"] == "Updated hangout description"
+    assert updated["member_count"] == 2
+
+    # Owner can clear description with whitespace/empty string
+    clear_res = client.patch(
+        f"/api/groups/{group_id}",
+        json={"description": "   "},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert clear_res.status_code == 200
+    assert clear_res.json()["description"] is None
+
+
+def test_update_and_delete_group_photo_owner_and_non_owner():
+    from pathlib import Path
+    from backend.main import UPLOAD_DIR
+
+    _, alice_token = create_user_and_token("alice_pho", "alice_pho@example.com")
+    _, bob_token = create_user_and_token("bob_pho", "bob_pho@example.com")
+
+    create_res = client.post(
+        "/api/groups",
+        json={"name": "Photo Crew"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    group = create_res.json()
+    group_id = group["id"]
+
+    client.post(
+        "/api/groups/join",
+        json={"invite_code": group["invite_code"]},
+        headers={"Authorization": f"Bearer {bob_token}"},
+    )
+
+    # Non-owner cannot upload or delete group photo
+    bob_upload = client.put(
+        f"/api/groups/{group_id}/photo",
+        files={"file": ("test.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+        headers={"Authorization": f"Bearer {bob_token}"},
+    )
+    assert bob_upload.status_code == 403
+
+    bob_delete = client.delete(
+        f"/api/groups/{group_id}/photo",
+        headers={"Authorization": f"Bearer {bob_token}"},
+    )
+    assert bob_delete.status_code == 403
+
+    # Invalid content type is rejected
+    bad_upload = client.put(
+        f"/api/groups/{group_id}/photo",
+        files={"file": ("test.txt", b"hello", "text/plain")},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert bad_upload.status_code == 400
+
+    # Owner can upload group photo
+    good_upload = client.put(
+        f"/api/groups/{group_id}/photo",
+        files={"file": ("group.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert good_upload.status_code == 200, good_upload.text
+    uploaded_data = good_upload.json()
+    assert uploaded_data["group_photo_url"].startswith("/media/uploads/group_")
+    assert uploaded_data["member_count"] == 2
+
+    # Clean up uploaded file
+    uploaded_filename = Path(uploaded_data["group_photo_url"]).name
+    uploaded_path = UPLOAD_DIR / uploaded_filename
+    if uploaded_path.exists():
+        uploaded_path.unlink()
+
+    # Owner can remove group photo
+    del_res = client.delete(
+        f"/api/groups/{group_id}/photo",
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json()["group_photo_url"] is None
+    assert del_res.json()["member_count"] == 2

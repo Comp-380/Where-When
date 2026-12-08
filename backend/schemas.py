@@ -202,6 +202,18 @@ class GroupCreate(BaseModel):
         return clean
 
 
+class GroupUpdate(BaseModel):
+    description: Optional[str] = Field(None, max_length=255, description="Optional description of the group")
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        clean = v.strip()
+        return clean if clean else None
+
+
 class GroupJoinRequest(BaseModel):
     invite_code: str = Field(..., min_length=4, max_length=64, description="Group invite code")
 

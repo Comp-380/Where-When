@@ -86,6 +86,7 @@ from backend.schemas import (
     GroupJoinRequest,
     GroupMemberResponse,
     GroupResponse,
+    GroupUpdate,
     GroupPollOptionResponse,
     HangoutPollResponse,
     MemberAddRequest,
@@ -609,6 +610,48 @@ def leave_group(
     db.delete(membership)
     db.commit()
     return MessageResponse(message=f"You have left '{group.name}'.")
+
+
+@app.patch(
+    "/api/groups/{group_id}",
+    response_model=GroupResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update a group's details (owner only)",
+)
+def update_group(
+    group_id: int,
+    group_in: GroupUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Group not found.",
+        )
+    if group.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the group owner has permission to update this group.",
+        )
+
+    if "description" in group_in.model_fields_set:
+        group.description = group_in.description
+
+    db.commit()
+    db.refresh(group)
+    count = db.query(GroupMember).filter(GroupMember.group_id == group.id).count()
+    return GroupResponse(
+        id=group.id,
+        name=group.name,
+        description=group.description,
+        group_photo_url=group.group_photo_url,
+        owner_id=group.owner_id,
+        invite_code=group.invite_code,
+        member_count=count,
+        created_at=group.created_at,
+    )
 
 
 @app.delete(
@@ -1852,6 +1895,18 @@ async def upload_group_photo(
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
+    if group.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the group owner has permission to update the group photo.",
+        )
+
+    allowed_types = ["image/jpeg", "image/png", "image/webp", "image/gif"]
+    if file.content_type and file.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image format. Allowed formats: JPEG, PNG, WEBP, GIF.",
+        )
 
     ext = Path(file.filename or "").suffix.lower()
     if ext not in [".jpg", ".jpeg", ".png", ".webp", ".gif"]:
@@ -1866,7 +1921,48 @@ async def upload_group_photo(
     group.group_photo_url = f"/media/uploads/{unique_filename}"
     db.commit()
     db.refresh(group)
-    return group
+    count = db.query(GroupMember).filter(GroupMember.group_id == group.id).count()
+    return GroupResponse(
+        id=group.id,
+        name=group.name,
+        description=group.description,
+        group_photo_url=group.group_photo_url,
+        owner_id=group.owner_id,
+        invite_code=group.invite_code,
+        member_count=count,
+        created_at=group.created_at,
+    )
+
+
+@app.delete("/api/groups/{group_id}/photo", response_model=GroupResponse)
+def delete_group_photo(
+    group_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    group = db.query(Group).filter(Group.id == group_id).first()
+    if not group:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if group.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the group owner has permission to remove the group photo.",
+        )
+
+    group.group_photo_url = None
+    db.commit()
+    db.refresh(group)
+    count = db.query(GroupMember).filter(GroupMember.group_id == group.id).count()
+    return GroupResponse(
+        id=group.id,
+        name=group.name,
+        description=group.description,
+        group_photo_url=group.group_photo_url,
+        owner_id=group.owner_id,
+        invite_code=group.invite_code,
+        member_count=count,
+        created_at=group.created_at,
+    )
 
 
 # --- Availability Endpoints ---

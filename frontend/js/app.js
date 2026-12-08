@@ -158,6 +158,19 @@ const groupDetailModal = document.getElementById("group-detail-modal");
 const btnCloseGroupModal = document.getElementById("btn-close-group-modal");
 const modalGroupName = document.getElementById("modal-group-name");
 const modalGroupDesc = document.getElementById("modal-group-desc");
+const modalGroupAvatarWrapper = document.getElementById("modal-group-avatar-wrapper");
+const modalGroupAvatarFallback = document.getElementById("modal-group-avatar-fallback");
+const modalGroupAvatarImg = document.getElementById("modal-group-avatar-img");
+const modalGroupPhotoOverlay = document.getElementById("modal-group-photo-overlay");
+const modalGroupPhotoInput = document.getElementById("modal-group-photo-input");
+const modalGroupPhotoActions = document.getElementById("modal-group-photo-actions");
+const btnRemoveGroupPhoto = document.getElementById("btn-remove-group-photo");
+const modalGroupDescRow = document.getElementById("modal-group-desc-row");
+const btnEditGroupDesc = document.getElementById("btn-edit-group-desc");
+const editGroupDescForm = document.getElementById("edit-group-desc-form");
+const editGroupDescInput = document.getElementById("edit-group-desc-input");
+const btnSaveGroupDesc = document.getElementById("btn-save-group-desc");
+const btnCancelGroupDesc = document.getElementById("btn-cancel-group-desc");
 const modalGroupRoleBadge = document.getElementById("modal-group-role-badge");
 const modalGroupInviteCode = document.getElementById("modal-group-invite-code");
 const btnCopyInviteCode = document.getElementById("btn-copy-invite-code");
@@ -1719,17 +1732,68 @@ window.openGroupAvailability = function (groupId) {
   selectGroupInAvailability(groupId, true);
 };
 
+function renderModalGroupHeader(group, isOwner) {
+  if (modalGroupName) modalGroupName.textContent = group.name;
+  if (modalGroupDesc) modalGroupDesc.textContent = group.description || "No description provided.";
+  if (modalGroupAvatarFallback) {
+    modalGroupAvatarFallback.textContent = (group.name || "G").trim().charAt(0).toUpperCase() || "G";
+  }
+  if (group.group_photo_url && modalGroupAvatarImg) {
+    modalGroupAvatarImg.src = group.group_photo_url;
+    modalGroupAvatarImg.classList.remove("hidden");
+    if (modalGroupAvatarFallback) modalGroupAvatarFallback.classList.add("hidden");
+  } else {
+    if (modalGroupAvatarImg) {
+      modalGroupAvatarImg.src = "";
+      modalGroupAvatarImg.classList.add("hidden");
+    }
+    if (modalGroupAvatarFallback) modalGroupAvatarFallback.classList.remove("hidden");
+  }
+
+  if (modalGroupAvatarWrapper) {
+    modalGroupAvatarWrapper.style.cursor = isOwner ? "pointer" : "default";
+    modalGroupAvatarWrapper.title = isOwner ? "Click to change group photo" : "";
+  }
+  if (modalGroupPhotoOverlay) {
+    modalGroupPhotoOverlay.classList.toggle("hidden", !isOwner);
+  }
+  if (modalGroupPhotoActions) {
+    modalGroupPhotoActions.classList.toggle("hidden", !isOwner);
+  }
+  if (btnRemoveGroupPhoto) {
+    btnRemoveGroupPhoto.classList.toggle("hidden", !(isOwner && group.group_photo_url));
+  }
+  if (btnEditGroupDesc) {
+    btnEditGroupDesc.classList.toggle("hidden", !isOwner);
+  }
+  if (modalGroupDescRow) modalGroupDescRow.classList.remove("hidden");
+  if (editGroupDescForm) editGroupDescForm.classList.add("hidden");
+}
+
+function syncUpdatedGroup(updatedGroup) {
+  state.selectedGroup = updatedGroup;
+  state.userGroups = (state.userGroups || []).map((g) =>
+    g.id === updatedGroup.id ? { ...g, ...updatedGroup } : g
+  );
+  const isOwner = Boolean(state.currentUser && updatedGroup.owner_id === state.currentUser.id);
+  renderModalGroupHeader(updatedGroup, isOwner);
+  renderUserGroups();
+  if (availGroupSelect && String(availGroupSelect.value) === String(updatedGroup.id)) {
+    if (availGroupName) availGroupName.textContent = updatedGroup.name;
+    if (availGroupDesc) availGroupDesc.textContent = updatedGroup.description || "No description provided.";
+  }
+}
+
 window.openGroupDetail = async function (groupId) {
   const group = state.userGroups.find((g) => g.id === groupId);
   if (!group) return;
   state.selectedGroup = group;
 
-  if (modalGroupName) modalGroupName.textContent = group.name;
-  if (modalGroupDesc) modalGroupDesc.textContent = group.description || "No description provided.";
+  const isOwner = Boolean(state.currentUser && group.owner_id === state.currentUser.id);
+  renderModalGroupHeader(group, isOwner);
   if (modalGroupInviteCode) {
     modalGroupInviteCode.textContent = group.invite_code || "--------";
   }
-  const isOwner = state.currentUser && group.owner_id === state.currentUser.id;
   if (modalGroupRoleBadge) {
     modalGroupRoleBadge.textContent = isOwner ? "Owner" : "Member";
     modalGroupRoleBadge.className = isOwner ? "badge badge-success" : "badge";
@@ -2589,6 +2653,110 @@ if (btnDeleteGroup) {
 if (btnCloseGroupModal) {
   btnCloseGroupModal.addEventListener("click", () => {
     if (groupDetailModal) groupDetailModal.classList.add("hidden");
+  });
+}
+
+if (btnEditGroupDesc) {
+  btnEditGroupDesc.addEventListener("click", () => {
+    if (!state.selectedGroup) return;
+    if (editGroupDescInput) {
+      editGroupDescInput.value = state.selectedGroup.description || "";
+    }
+    if (modalGroupDescRow) modalGroupDescRow.classList.add("hidden");
+    if (editGroupDescForm) editGroupDescForm.classList.remove("hidden");
+    if (editGroupDescInput) editGroupDescInput.focus();
+  });
+}
+
+if (btnCancelGroupDesc) {
+  btnCancelGroupDesc.addEventListener("click", () => {
+    if (editGroupDescForm) editGroupDescForm.classList.add("hidden");
+    if (modalGroupDescRow) modalGroupDescRow.classList.remove("hidden");
+  });
+}
+
+if (editGroupDescForm) {
+  editGroupDescForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.selectedGroup) return;
+    const description = editGroupDescInput ? editGroupDescInput.value.trim() || null : null;
+    setButtonLoading(btnSaveGroupDesc, true);
+    try {
+      const res = await fetch(`/api/groups/${state.selectedGroup.id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify({ description }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to update group description.");
+      }
+      syncUpdatedGroup(data);
+      showToast("Group description updated!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setButtonLoading(btnSaveGroupDesc, false);
+    }
+  });
+}
+
+if (modalGroupPhotoInput) {
+  modalGroupPhotoInput.addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file || !state.selectedGroup) return;
+    if (file.size > 5 * 1024 * 1024) {
+      showToast("Image must be smaller than 5MB", "error");
+      modalGroupPhotoInput.value = "";
+      return;
+    }
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      showToast("Uploading group photo...", "info", 2000);
+      const res = await fetch(`/api/groups/${state.selectedGroup.id}/photo`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to update group photo.");
+      }
+      syncUpdatedGroup(data);
+      showToast("Group photo updated!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      modalGroupPhotoInput.value = "";
+    }
+  });
+}
+
+if (btnRemoveGroupPhoto) {
+  btnRemoveGroupPhoto.addEventListener("click", async () => {
+    if (!state.selectedGroup) return;
+    try {
+      const res = await fetch(`/api/groups/${state.selectedGroup.id}/photo`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${state.token}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to remove group photo.");
+      }
+      syncUpdatedGroup(data);
+      showToast("Group photo removed.", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 }
 
