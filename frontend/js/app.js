@@ -193,6 +193,7 @@ const editProfileForm = document.getElementById("edit-profile-form");
 const btnCancelEdit = document.getElementById("btn-cancel-edit");
 const editFullname = document.getElementById("edit-fullname");
 const editUsername = document.getElementById("edit-username");
+const editEmail = document.getElementById("edit-email");
 const editStreet = document.getElementById("edit-street");
 const editState = document.getElementById("edit-state");
 const editZip = document.getElementById("edit-zip");
@@ -1303,6 +1304,7 @@ if (btnToggleEditProfile) {
     if (state.currentUser) {
       editFullname.value = state.currentUser.full_name || "";
       editUsername.value = state.currentUser.username || "";
+      if (editEmail) editEmail.value = state.currentUser.email || "";
       if (editStreet) editStreet.value = state.currentUser.street_address || "";
       if (editState) editState.value = state.currentUser.state || "";
       if (editZip) editZip.value = state.currentUser.zip_code || "";
@@ -1325,6 +1327,7 @@ if (editProfileForm) {
       const payload = {
         full_name: editFullname.value.trim(),
         username: editUsername.value.trim(),
+        email: editEmail ? editEmail.value.trim() : undefined,
         street_address: editStreet && editStreet.value.trim() ? editStreet.value.trim() : null,
         state: editState && editState.value.trim() ? editState.value.trim().toUpperCase() : null,
         zip_code: editZip && editZip.value.trim() ? editZip.value.trim() : null,

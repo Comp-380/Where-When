@@ -433,3 +433,74 @@ def test_root_serves_html():
     r = client.get("/")
     assert r.status_code == 200
     assert "SecureAuth" in r.text
+
+
+def test_update_profile_email():
+    # Register and verify two users
+    client.post(
+        "/api/auth/signup",
+        json={
+            "username": "email_user_1",
+            "email": "email1@example.com",
+            "password": "Password1!",
+            "confirm_password": "Password1!",
+        },
+    )
+    client.post(
+        "/api/auth/signup",
+        json={
+            "username": "email_user_2",
+            "email": "email2@example.com",
+            "password": "Password1!",
+            "confirm_password": "Password1!",
+        },
+    )
+    db = TestingSessionLocal()
+    for uname in ("email_user_1", "email_user_2"):
+        u = db.query(User).filter(User.username == uname).first()
+        u.is_verified = True
+    db.commit()
+    db.close()
+
+    r_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "email_user_1", "password": "Password1!"},
+    )
+    assert r_login.status_code == 200
+    token = r_login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Update email with whitespace and uppercase -> normalized
+    r_update = client.patch(
+        "/api/users/me",
+        headers=headers,
+        json={"email": "  NewEmail1@Example.com  "},
+    )
+    assert r_update.status_code == 200
+    assert r_update.json()["email"] == "newemail1@example.com"
+
+    # Updating to the same email succeeds
+    r_same = client.patch(
+        "/api/users/me",
+        headers=headers,
+        json={"email": "newemail1@example.com"},
+    )
+    assert r_same.status_code == 200
+    assert r_same.json()["email"] == "newemail1@example.com"
+
+    # Updating to another user's email returns 409
+    r_conflict = client.patch(
+        "/api/users/me",
+        headers=headers,
+        json={"email": "email2@example.com"},
+    )
+    assert r_conflict.status_code == 409
+    assert "already in use" in r_conflict.json()["detail"].lower()
+
+    # Updating to an invalid email returns 422
+    r_invalid = client.patch(
+        "/api/users/me",
+        headers=headers,
+        json={"email": "not-an-email"},
+    )
+    assert r_invalid.status_code == 422
