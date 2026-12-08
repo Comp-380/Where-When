@@ -52,11 +52,19 @@ class UserCreate(BaseModel):
 
 class UserUpdate(BaseModel):
     username: Optional[str] = None
+    email: Optional[EmailStr] = None
     full_name: Optional[str] = None
     street_address: Optional[str] = None
     state: Optional[str] = None
     zip_code: Optional[str] = None
     max_travel_distance: Optional[int] = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: Optional[str]) -> Optional[str]:
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
 
 
 class UserLogin(BaseModel):

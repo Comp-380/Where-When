@@ -1751,6 +1751,15 @@ async def update_profile(
             )
         current_user.username = user_update.username
 
+    if user_update.email and user_update.email != current_user.email:
+        existing_email = db.query(User).filter(User.email == user_update.email).first()
+        if existing_email:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email is already in use.",
+            )
+        current_user.email = user_update.email
+
     if user_update.full_name is not None:
         current_user.full_name = user_update.full_name.strip() if user_update.full_name else None
 
