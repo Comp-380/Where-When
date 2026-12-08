@@ -1,5 +1,8 @@
 import os
 os.environ["DISABLE_SQLALCHEMY_CEXT"] = "1"
+from dotenv import load_dotenv
+
+load_dotenv()
 import re
 import secrets
 import shutil
