@@ -394,3 +394,157 @@ def test_update_and_delete_group_photo_owner_and_non_owner():
     assert del_res.status_code == 200
     assert del_res.json()["group_photo_url"] is None
     assert del_res.json()["member_count"] == 2
+
+
+def test_delete_group_permissions_and_flow():
+    _, alice_token = create_user_and_token("alice_del", "alice_del@example.com")
+    _, bob_token = create_user_and_token("bob_del", "bob_del@example.com")
+
+    create_res = client.post(
+        "/api/groups",
+        json={"name": "Temporary Group"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    group = create_res.json()
+    group_id = group["id"]
+
+    # Bob joins
+    client.post(
+        "/api/groups/join",
+        json={"invite_code": group["invite_code"]},
+        headers={"Authorization": f"Bearer {bob_token}"},
+    )
+
+    # Non-owner Bob cannot delete group
+    res_bob = client.delete(
+        f"/api/groups/{group_id}",
+        headers={"Authorization": f"Bearer {bob_token}"},
+    )
+    assert res_bob.status_code == 403
+
+    # Non-existent group -> 404
+    res_missing = client.delete(
+        "/api/groups/99999",
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert res_missing.status_code == 404
+
+    # Owner Alice deletes group
+    res_alice = client.delete(
+        f"/api/groups/{group_id}",
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert res_alice.status_code == 200
+    assert "deleted" in res_alice.json()["message"].lower()
+
+    # Neither Alice nor Bob sees the deleted group
+    assert client.get("/api/groups", headers={"Authorization": f"Bearer {alice_token}"}).json() == []
+    assert client.get("/api/groups", headers={"Authorization": f"Bearer {bob_token}"}).json() == []
+
+
+def test_add_and_remove_group_members():
+    alice_id, alice_token = create_user_and_token("alice_mgr", "alice_mgr@example.com")
+    bob_id, bob_token = create_user_and_token("bob_mgr", "bob_mgr@example.com")
+    carol_id, _ = create_user_and_token("carol_mgr", "carol_mgr@example.com")
+
+    create_res = client.post(
+        "/api/groups",
+        json={"name": "Managed Crew"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    group_id = create_res.json()["id"]
+
+    # Owner adds Bob by username (with whitespace/mixed case)
+    add_bob = client.post(
+        f"/api/groups/{group_id}/members",
+        json={"identifier": "  BOB_MGR  "},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert add_bob.status_code == 200, add_bob.text
+
+    # Owner adds Carol by email
+    add_carol = client.post(
+        f"/api/groups/{group_id}/members",
+        json={"identifier": "carol_mgr@example.com"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert add_carol.status_code == 200, add_carol.text
+
+    # Duplicate add -> 409
+    dup_bob = client.post(
+        f"/api/groups/{group_id}/members",
+        json={"identifier": "bob_mgr"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert dup_bob.status_code == 409
+
+    # Unknown user -> 404
+    unknown_res = client.post(
+        f"/api/groups/{group_id}/members",
+        json={"identifier": "nobody_here"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert unknown_res.status_code == 404
+
+    # Non-owner Bob cannot add or remove members
+    assert client.post(
+        f"/api/groups/{group_id}/members",
+        json={"identifier": "nobody_here"},
+        headers={"Authorization": f"Bearer {bob_token}"},
+    ).status_code == 403
+    assert client.delete(
+        f"/api/groups/{group_id}/members/{carol_id}",
+        headers={"Authorization": f"Bearer {bob_token}"},
+    ).status_code == 403
+
+    # Owner cannot remove self -> 400
+    assert client.delete(
+        f"/api/groups/{group_id}/members/{alice_id}",
+        headers={"Authorization": f"Bearer {alice_token}"},
+    ).status_code == 400
+
+    # Owner removes Bob -> 200
+    rem_bob = client.delete(
+        f"/api/groups/{group_id}/members/{bob_id}",
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert rem_bob.status_code == 200
+
+    # Removing Bob again -> 404
+    rem_again = client.delete(
+        f"/api/groups/{group_id}/members/{bob_id}",
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert rem_again.status_code == 404
+
+
+def test_upload_group_photo(monkeypatch, tmp_path):
+    monkeypatch.setattr("backend.main.UPLOAD_DIR", tmp_path)
+    _, alice_token = create_user_and_token("alice_pic", "alice_pic@example.com")
+
+    create_res = client.post(
+        "/api/groups",
+        json={"name": "Photo Squad"},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    group_id = create_res.json()["id"]
+
+    res = client.put(
+        f"/api/groups/{group_id}/photo",
+        files={"file": ("cover.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert res.status_code == 200, res.text
+    photo_url = res.json()["group_photo_url"]
+    assert photo_url.startswith("/media/uploads/group_")
+    assert photo_url.endswith(".png")
+    saved_files = list(tmp_path.glob("group_*"))
+    assert len(saved_files) == 1
+
+    # Missing group -> 404
+    missing_res = client.put(
+        "/api/groups/99999/photo",
+        files={"file": ("cover.png", b"data", "image/png")},
+        headers={"Authorization": f"Bearer {alice_token}"},
+    )
+    assert missing_res.status_code == 404

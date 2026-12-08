@@ -493,3 +493,109 @@ def test_place_multi_voting_and_current_place_resolution():
     # Now both have 1 vote (Rustic Spoon Italian: 1, El Fuego: 1) -> joined by /
     assert "Rustic Spoon Italian" in p4["current_place"]
     assert "El Fuego Cantina" in p4["current_place"]
+
+
+def test_delete_hangout_poll_soft_delete_and_ws_broadcast():
+    db = TestingSessionLocal()
+    alice = create_user(db, "alice_dp", "alice_dp@test.com")
+    bob = create_user(db, "bob_dp", "bob_dp@test.com")
+
+    group = Group(name="Delete Poll Group", owner_id=alice.id)
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+
+    db.add_all([
+        GroupMember(group_id=group.id, user_id=alice.id, role="owner"),
+        GroupMember(group_id=group.id, user_id=bob.id, role="member"),
+    ])
+    d = date(2026, 12, 12)
+    db.add_all([
+        Availability(user_id=alice.id, date=d, start_time=time(17, 0), end_time=time(20, 0)),
+        Availability(user_id=bob.id, date=d, start_time=time(17, 0), end_time=time(20, 0)),
+    ])
+    db.commit()
+
+    token_alice = create_access_token({"sub": str(alice.id), "type": "access"})
+    token_bob = create_access_token({"sub": str(bob.id), "type": "access"})
+
+    # Trigger poll creation via availability endpoint
+    avail_res = client.get(
+        f"/api/groups/{group.id}/availability",
+        headers={"Authorization": f"Bearer {token_alice}"},
+    )
+    poll_id = avail_res.json()["shared_slots"][0]["poll"]["id"]
+
+    # Non-owner Bob cannot delete poll
+    res_bob = client.delete(
+        f"/api/groups/{group.id}/hangouts/{poll_id}",
+        headers={"Authorization": f"Bearer {token_bob}"},
+    )
+    assert res_bob.status_code == 403
+
+    # Non-existent poll returns 404
+    res_missing = client.delete(
+        f"/api/groups/{group.id}/hangouts/99999",
+        headers={"Authorization": f"Bearer {token_alice}"},
+    )
+    assert res_missing.status_code == 404
+
+    # Owner Alice deletes poll and Bob receives POLL_DELETED over WebSocket
+    with client.websocket_connect(f"/ws/groups/{group.id}?token={token_bob}") as ws_bob:
+        res_del = client.delete(
+            f"/api/groups/{group.id}/hangouts/{poll_id}",
+            headers={"Authorization": f"Bearer {token_alice}"},
+        )
+        assert res_del.status_code == 200
+        event = ws_bob.receive_json()
+        assert event["type"] == "POLL_DELETED"
+        assert event["poll_id"] == poll_id
+
+    # Soft-deleted poll does not appear in hangouts list or auto-recreate on availability refresh
+    hangouts_res = client.get(
+        f"/api/groups/{group.id}/hangouts",
+        headers={"Authorization": f"Bearer {token_alice}"},
+    )
+    assert hangouts_res.status_code == 200
+    assert hangouts_res.json() == []
+
+    avail_after = client.get(
+        f"/api/groups/{group.id}/availability",
+        headers={"Authorization": f"Bearer {token_alice}"},
+    ).json()
+    assert avail_after["shared_slots"][0]["poll"] is None
+
+
+def test_websocket_rejects_missing_invalid_and_non_member_tokens():
+    from starlette.websockets import WebSocketDisconnect
+
+    db = TestingSessionLocal()
+    alice = create_user(db, "alice_ws", "alice_ws@test.com")
+    outsider = create_user(db, "outsider_ws", "outsider_ws@test.com")
+    group = Group(name="Private WS Group", owner_id=alice.id)
+    db.add(group)
+    db.commit()
+    db.refresh(group)
+    db.add(GroupMember(group_id=group.id, user_id=alice.id, role="owner"))
+    db.commit()
+
+    outsider_token = create_access_token({"sub": str(outsider.id), "type": "access"})
+
+    # Missing token
+    with pytest.raises(WebSocketDisconnect) as exc_missing:
+        with client.websocket_connect(f"/ws/groups/{group.id}"):
+            pass
+    assert exc_missing.value.code == 1008
+
+    # Invalid token
+    with pytest.raises(WebSocketDisconnect) as exc_bad:
+        with client.websocket_connect(f"/ws/groups/{group.id}?token=not.a.jwt"):
+            pass
+    assert exc_bad.value.code == 1008
+
+    # Valid user token, but not a group member
+    with pytest.raises(WebSocketDisconnect) as exc_nonmember:
+        with client.websocket_connect(f"/ws/groups/{group.id}?token={outsider_token}"):
+            pass
+    assert exc_nonmember.value.code == 1008
+
