@@ -381,63 +381,6 @@ body {
   font-weight: 700;
 }
 
-/* Terms Checkbox */
-.form-terms {
-  margin-bottom: 1.5rem;
-}
-
-.checkbox-container {
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-  user-select: none;
-  position: relative;
-  font-size: 0.82rem;
-  color: var(--text-secondary);
-}
-
-.checkbox-container input {
-  position: absolute;
-  opacity: 0;
-  cursor: pointer;
-  height: 0;
-  width: 0;
-}
-
-.custom-checkbox {
-  height: 18px;
-  width: 18px;
-  background-color: var(--bg-input);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  margin-right: 0.6rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s ease;
-}
-
-.checkbox-container input:checked ~ .custom-checkbox {
-  background-color: var(--primary);
-  border-color: var(--primary);
-}
-
-.checkbox-container input:checked ~ .custom-checkbox::after {
-  content: '✓';
-  color: #fff;
-  font-size: 0.75rem;
-  font-weight: bold;
-}
-
-.terms-label a {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-.terms-label a:hover {
-  text-decoration: underline;
-}
-
 /* Primary Button */
 .btn-primary {
   width: 100%;

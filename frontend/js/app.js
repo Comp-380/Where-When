@@ -43,7 +43,6 @@ const suEmail = document.getElementById("su-email");
 const suFullName = document.getElementById("su-fullname");
 const suPassword = document.getElementById("su-password");
 const suConfirmPassword = document.getElementById("su-confirm-password");
-const suTerms = document.getElementById("su-terms");
 const btnSignup = document.getElementById("btn-signup");
 const valIconUsername = document.getElementById("val-icon-username");
 const valIconEmail = document.getElementById("val-icon-email");
@@ -482,10 +481,6 @@ if (signupForm) {
     if (password !== confirmPassword) {
       showToast("Passwords do not match.", "error");
       suConfirmPassword.focus();
-      return;
-    }
-    if (suTerms && !suTerms.checked) {
-      showToast("Please agree to the Terms of Service to continue.", "error");
       return;
     }
 
