@@ -277,3 +277,98 @@ def test_group_availability_filters_and_permissions():
     data = res.json()
     assert len(data["shared_slots"]) == 1
     assert data["shared_slots"][0]["date"] == "2026-10-25"
+
+
+def test_personal_availability_crud_and_filtering():
+    db = TestingSessionLocal()
+    alice = User(
+        username="alice_avail",
+        email="alice_avail@example.com",
+        hashed_password=hash_password("Password123!"),
+        is_active=True,
+        is_verified=True,
+    )
+    bob = User(
+        username="bob_avail",
+        email="bob_avail@example.com",
+        hashed_password=hash_password("Password123!"),
+        is_active=True,
+        is_verified=True,
+    )
+    db.add_all([alice, bob])
+    db.commit()
+    alice_id, bob_id = alice.id, bob.id
+    db.close()
+
+    alice_token = create_access_token(data={"sub": str(alice_id)})
+    bob_token = create_access_token(data={"sub": str(bob_id)})
+    alice_headers = {"Authorization": f"Bearer {alice_token}"}
+    bob_headers = {"Authorization": f"Bearer {bob_token}"}
+
+    # Unauthenticated access is rejected
+    assert client.get("/api/availability").status_code == 401
+    assert client.post(
+        "/api/availability",
+        json={"date": "2026-11-01", "start_time": "09:00:00", "end_time": "11:00:00"},
+    ).status_code == 401
+
+    # Invalid range (start >= end) is rejected
+    bad_res = client.post(
+        "/api/availability",
+        json={"date": "2026-11-01", "start_time": "14:00:00", "end_time": "12:00:00"},
+        headers=alice_headers,
+    )
+    assert bad_res.status_code == 422
+
+    # Create two slots for Alice (second has default title) and one for Bob
+    r1 = client.post(
+        "/api/availability",
+        json={"date": "2026-11-05", "start_time": "18:00:00", "end_time": "21:00:00", "title": "Evening"},
+        headers=alice_headers,
+    )
+    assert r1.status_code == 201, r1.text
+    slot_nov = r1.json()
+    assert slot_nov["title"] == "Evening"
+
+    r2 = client.post(
+        "/api/availability",
+        json={"date": "2026-10-20", "start_time": "10:00:00", "end_time": "12:00:00", "title": None},
+        headers=alice_headers,
+    )
+    assert r2.status_code == 201, r2.text
+    slot_oct = r2.json()
+    assert slot_oct["title"] == "Available"
+
+    client.post(
+        "/api/availability",
+        json={"date": "2026-11-05", "start_time": "09:00:00", "end_time": "12:00:00"},
+        headers=bob_headers,
+    )
+
+    # GET returns only Alice's slots sorted chronologically
+    list_res = client.get("/api/availability", headers=alice_headers)
+    assert list_res.status_code == 200
+    slots = list_res.json()
+    assert [s["id"] for s in slots] == [slot_oct["id"], slot_nov["id"]]
+
+    # Date filter narrows results
+    filtered_res = client.get(
+        "/api/availability?start_date=2026-11-01&end_date=2026-11-30",
+        headers=alice_headers,
+    )
+    assert filtered_res.status_code == 200
+    assert [s["id"] for s in filtered_res.json()] == [slot_nov["id"]]
+
+    # Bob cannot delete Alice's slot
+    forbidden_del = client.delete(f"/api/availability/{slot_nov['id']}", headers=bob_headers)
+    assert forbidden_del.status_code == 404
+
+    # Alice deletes her own slot
+    ok_del = client.delete(f"/api/availability/{slot_nov['id']}", headers=alice_headers)
+    assert ok_del.status_code == 200
+    assert len(client.get("/api/availability", headers=alice_headers).json()) == 1
+
+    # Deleting again returns 404
+    missing_del = client.delete(f"/api/availability/{slot_nov['id']}", headers=alice_headers)
+    assert missing_del.status_code == 404
+
