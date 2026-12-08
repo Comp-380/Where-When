@@ -1357,6 +1357,7 @@ async def get_hangout_recommendations(
     budget: Optional[str] = Query(None, description="Budget filter: all, $, $$, $$$, $$$$"),
     max_distance: Optional[float] = Query(None, ge=1, le=500, description="Max travel distance in miles"),
     within_limits_only: bool = Query(False, description="Filter only to venues within all members' limits"),
+    weather_friendly_only: bool = Query(False, description="Filter only to weather-suitable venues"),
     sort_by: Optional[str] = Query("recommended", pattern="^(recommended|distance|rating|budget)$", description="Sort by recommended, distance, rating, or budget"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1428,6 +1429,7 @@ async def get_hangout_recommendations(
         budget=budget,
         max_distance=max_distance,
         within_limits_only=within_limits_only,
+        weather_friendly_only=weather_friendly_only,
         sort_by=sort_by or "recommended",
     )
 
