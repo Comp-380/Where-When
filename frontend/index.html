@@ -1745,13 +1745,41 @@
     <!-- Group Detail & Management Modal (Groups Tab) -->
     <div id="group-detail-modal" class="modal-overlay hidden">
       <div class="modal-card" style="max-width: 620px; text-align: left; max-height: 88vh; display: flex; flex-direction: column;">
-        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.75rem;">
-          <div>
-            <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-              <h3 id="modal-group-name" style="margin: 0; font-size: 1.35rem;">Group Name</h3>
-              <span id="modal-group-role-badge" class="badge">Member</span>
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.75rem; gap: 0.75rem;">
+          <div style="display: flex; align-items: flex-start; gap: 0.85rem; flex: 1; min-width: 0;">
+            <div id="modal-group-avatar-wrapper" class="avatar-wrapper" style="width: 54px; height: 54px; cursor: default;">
+              <div class="avatar-circle" id="modal-group-avatar-fallback">G</div>
+              <img id="modal-group-avatar-img" class="avatar-image hidden" alt="Group Photo" />
+              <label for="modal-group-photo-input" id="modal-group-photo-overlay" class="avatar-overlay hidden" title="Change group photo">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                  <circle cx="12" cy="13" r="4"/>
+                </svg>
+              </label>
+              <input type="file" id="modal-group-photo-input" accept="image/png, image/jpeg, image/webp, image/gif" class="hidden" />
             </div>
-            <p id="modal-group-desc" style="color: var(--text-secondary); font-size: 0.82rem; margin: 0.35rem 0 0;"></p>
+            <div style="flex: 1; min-width: 0;">
+              <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                <h3 id="modal-group-name" style="margin: 0; font-size: 1.35rem;">Group Name</h3>
+                <span id="modal-group-role-badge" class="badge">Member</span>
+              </div>
+              <div id="modal-group-desc-row" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.35rem; flex-wrap: wrap;">
+                <p id="modal-group-desc" style="color: var(--text-secondary); font-size: 0.82rem; margin: 0;"></p>
+                <button type="button" id="btn-edit-group-desc" class="btn-secondary hidden" style="padding: 0.15rem 0.45rem; font-size: 0.72rem; cursor: pointer;" title="Edit description">Edit</button>
+              </div>
+              <form id="edit-group-desc-form" class="hidden" style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.4rem; flex-wrap: wrap;">
+                <input type="text" id="edit-group-desc-input" maxlength="255" placeholder="Enter group description..." style="flex: 1; min-width: 180px; padding: 0.35rem 0.6rem; font-size: 0.8rem;" />
+                <button type="submit" id="btn-save-group-desc" class="btn-primary" style="width: auto; padding: 0.35rem 0.7rem; font-size: 0.75rem;">
+                  <span class="btn-text">Save</span>
+                  <div class="spinner hidden"></div>
+                </button>
+                <button type="button" id="btn-cancel-group-desc" class="btn-secondary" style="padding: 0.35rem 0.65rem; font-size: 0.75rem; cursor: pointer;">Cancel</button>
+              </form>
+              <div id="modal-group-photo-actions" class="hidden" style="display: flex; align-items: center; gap: 0.45rem; margin-top: 0.4rem;">
+                <label for="modal-group-photo-input" class="btn-secondary" style="padding: 0.2rem 0.55rem; font-size: 0.72rem; cursor: pointer; margin: 0;">Change Photo</label>
+                <button type="button" id="btn-remove-group-photo" class="btn-secondary hidden" style="padding: 0.2rem 0.55rem; font-size: 0.72rem; color: #f87171; border-color: rgba(248, 113, 113, 0.35); cursor: pointer;">Remove Photo</button>
+              </div>
+            </div>
           </div>
           <button type="button" id="btn-close-group-modal" class="btn-secondary" style="padding: 0.3rem 0.6rem; font-size: 1rem; cursor: pointer;">&times;</button>
         </div>
