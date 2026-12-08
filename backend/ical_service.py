@@ -13,7 +13,7 @@ from backend.google_calendar_service import (
     resolve_timezone,
     split_busy_intervals_by_date,
 )
-from backend.models import Availability, User
+from backend.models import Availability, User, UserIcalCalendar
 
 
 def normalize_ical_url(raw_url: str) -> str:
@@ -101,11 +101,26 @@ def extract_busy_periods_from_ics(
     return busy_periods
 
 
+def _ensure_legacy_ical_migrated(db: Session, user: User) -> None:
+    """Ensure a legacy `user.ical_url` is represented in `user_ical_calendars`."""
+    if user.ical_url and not user.ical_calendars:
+        db.add(
+            UserIcalCalendar(
+                user_id=user.id,
+                name="Primary",
+                url=user.ical_url,
+                last_synced_at=user.last_calendar_sync_at,
+            )
+        )
+        db.flush()
+
+
 def sync_ical_for_user(
     db: Session,
     user: User,
     ics_bytes: Optional[bytes] = None,
     ical_url: Optional[str] = None,
+    calendar_name: Optional[str] = None,
     days_ahead: int = 14,
     window_start: time = time(8, 0),
     window_end: time = time(22, 0),
@@ -113,8 +128,8 @@ def sync_ical_for_user(
     tz_name: Optional[str] = None,
 ) -> Tuple[int, date, date, str]:
     """
-    Sync free availability intervals for `user` from either uploaded `.ics` bytes
-    or a saved/provided iCal feed URL.
+    Sync free availability intervals for `user` by merging busy periods across all
+    saved/uploaded iCal calendars (and any newly provided URL or `.ics` upload).
     """
     effective_tz_name = tz_name or user.timezone or "UTC"
     tz = resolve_timezone(effective_tz_name)
@@ -123,26 +138,93 @@ def sync_ical_for_user(
     if tz_name and user.timezone != effective_tz_str:
         user.timezone = effective_tz_str
 
-    if ics_bytes is None:
-        target_url = ical_url or user.ical_url
-        if not target_url:
-            raise ValueError("No iCal URL provided or saved for this account.")
-        normalized_url = normalize_ical_url(target_url)
-        ics_bytes = fetch_ics_bytes(normalized_url)
-        user.ical_url = normalized_url
-
     now_local = datetime.now(tz)
+    now_utc = datetime.now(timezone.utc)
     start_date = now_local.date()
     end_date = start_date + timedelta(days=days_ahead - 1)
 
-    busy_periods = extract_busy_periods_from_ics(
-        ics_bytes=ics_bytes,
-        start_date=start_date,
-        end_date=end_date,
-        tz_name=effective_tz_str,
+    _ensure_legacy_ical_migrated(db, user)
+    prefetched_by_url: Dict[str, bytes] = {}
+    clean_name = (calendar_name or "").strip()
+
+    if ics_bytes is not None:
+        # Validate .ics payload before persisting
+        extract_busy_periods_from_ics(
+            ics_bytes=ics_bytes,
+            start_date=start_date,
+            end_date=end_date,
+            tz_name=effective_tz_str,
+        )
+        existing_count = db.query(UserIcalCalendar).filter(UserIcalCalendar.user_id == user.id).count()
+        cal = UserIcalCalendar(
+            user_id=user.id,
+            name=clean_name or f"Uploaded Calendar {existing_count + 1}",
+            url=None,
+            ics_content=ics_bytes.decode("utf-8", errors="replace"),
+            last_synced_at=now_utc,
+        )
+        db.add(cal)
+        db.flush()
+    elif ical_url:
+        normalized_url = normalize_ical_url(ical_url)
+        fetched_bytes = fetch_ics_bytes(normalized_url)
+        prefetched_by_url[normalized_url] = fetched_bytes
+
+        existing_cal = (
+            db.query(UserIcalCalendar)
+            .filter(UserIcalCalendar.user_id == user.id, UserIcalCalendar.url == normalized_url)
+            .first()
+        )
+        if existing_cal:
+            if clean_name:
+                existing_cal.name = clean_name
+            existing_cal.last_synced_at = now_utc
+        else:
+            existing_count = db.query(UserIcalCalendar).filter(UserIcalCalendar.user_id == user.id).count()
+            db.add(
+                UserIcalCalendar(
+                    user_id=user.id,
+                    name=clean_name or f"Calendar {existing_count + 1}",
+                    url=normalized_url,
+                    last_synced_at=now_utc,
+                )
+            )
+        user.ical_url = normalized_url
+        db.flush()
+
+    calendars = (
+        db.query(UserIcalCalendar)
+        .filter(UserIcalCalendar.user_id == user.id)
+        .order_by(UserIcalCalendar.id)
+        .all()
     )
+    if not calendars:
+        raise ValueError("No iCal URL provided or saved for this account.")
+
+    all_busy_periods: List[dict] = []
+    for cal in calendars:
+        if cal.url:
+            cal_bytes = prefetched_by_url.get(cal.url)
+            if cal_bytes is None:
+                cal_bytes = fetch_ics_bytes(cal.url)
+                prefetched_by_url[cal.url] = cal_bytes
+            cal.last_synced_at = now_utc
+        elif cal.ics_content:
+            cal_bytes = cal.ics_content.encode("utf-8")
+        else:
+            continue
+
+        all_busy_periods.extend(
+            extract_busy_periods_from_ics(
+                ics_bytes=cal_bytes,
+                start_date=start_date,
+                end_date=end_date,
+                tz_name=effective_tz_str,
+            )
+        )
+
     busy_by_date: Dict[date, List[Tuple[int, int]]] = split_busy_intervals_by_date(
-        busy_periods=busy_periods,
+        busy_periods=all_busy_periods,
         tz_name=effective_tz_str,
         start_date=start_date,
         end_date=end_date,
@@ -182,7 +264,46 @@ def sync_ical_for_user(
             )
             created_count += 1
 
-    user.last_calendar_sync_at = datetime.now(timezone.utc)
+    user.last_calendar_sync_at = now_utc
     db.commit()
     db.refresh(user)
     return created_count, start_date, end_date, effective_tz_str
+
+
+def remove_ical_calendar_for_user(db: Session, user: User, calendar_id: int) -> Optional[bool]:
+    """
+    Delete one iCal calendar for `user` and recompute merged iCal availability
+    from any remaining calendars. Returns None if not found, True if removed.
+    """
+    _ensure_legacy_ical_migrated(db, user)
+    cal = (
+        db.query(UserIcalCalendar)
+        .filter(UserIcalCalendar.id == calendar_id, UserIcalCalendar.user_id == user.id)
+        .first()
+    )
+    if not cal:
+        return None
+
+    db.delete(cal)
+    db.flush()
+
+    remaining = (
+        db.query(UserIcalCalendar)
+        .filter(UserIcalCalendar.user_id == user.id)
+        .order_by(UserIcalCalendar.id)
+        .all()
+    )
+    if remaining:
+        first_url = next((c.url for c in remaining if c.url), None)
+        user.ical_url = first_url
+        sync_ical_for_user(db=db, user=user)
+    else:
+        db.query(Availability).filter(
+            Availability.user_id == user.id,
+            Availability.source == "ical",
+        ).delete(synchronize_session=False)
+        user.ical_url = None
+        db.commit()
+        db.refresh(user)
+
+    return True

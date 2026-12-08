@@ -1492,14 +1492,16 @@
 
           <div id="ical-sync-bar" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.75rem 1rem; margin-bottom: 1rem; border-radius: 10px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.02);">
             <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 240px; flex-wrap: wrap;">
+              <input type="text" id="ical-name-input" placeholder="Label (e.g. Personal, Work)" maxlength="100" style="width: 170px; padding: 0.45rem 0.7rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-input, #1a1d27); color: inherit; font-size: 0.82rem;" />
               <input type="url" id="ical-url-input" placeholder="Paste secret iCal (.ics) URL (Google, Apple, Outlook)..." style="flex: 1; min-width: 220px; padding: 0.45rem 0.7rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-input, #1a1d27); color: inherit; font-size: 0.82rem;" />
-              <button type="button" id="btn-ical-sync" class="btn-secondary" style="padding: 0.45rem 0.85rem; font-size: 0.82rem;">Sync iCal URL</button>
+              <button type="button" id="btn-ical-sync" class="btn-secondary" style="padding: 0.45rem 0.85rem; font-size: 0.82rem;">Sync iCal</button>
             </div>
             <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
               <input type="file" id="ical-file-input" accept=".ics,text/calendar" class="hidden" />
               <button type="button" id="btn-ical-upload" class="btn-secondary" style="padding: 0.45rem 0.85rem; font-size: 0.82rem;">Upload .ics</button>
-              <button type="button" id="btn-ical-disconnect" class="btn-secondary hidden" style="padding: 0.45rem 0.75rem; font-size: 0.8rem;">Disconnect iCal</button>
+              <button type="button" id="btn-ical-disconnect" class="btn-secondary hidden" style="padding: 0.45rem 0.75rem; font-size: 0.8rem;">Disconnect All</button>
             </div>
+            <div id="ical-calendars-list" class="hidden" style="width: 100%; display: flex; flex-wrap: wrap; gap: 0.45rem; padding-top: 0.45rem; border-top: 1px solid var(--border-color);"></div>
           </div>
 
           <div class="calendar-layout">

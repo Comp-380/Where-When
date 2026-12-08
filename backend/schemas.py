@@ -64,6 +64,17 @@ class UserLogin(BaseModel):
     password: str = Field(..., min_length=1, description="Account password")
 
 
+class IcalCalendarResponse(BaseModel):
+    id: int
+    name: str
+    url: Optional[str] = None
+    source_type: str
+    last_synced_at: Optional[datetime] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class UserResponse(BaseModel):
     id: int
     username: str
@@ -78,6 +89,7 @@ class UserResponse(BaseModel):
     avatar_url: Optional[str] = None
     google_connected: bool = False
     ical_connected: bool = False
+    ical_calendars: List[IcalCalendarResponse] = []
     timezone: Optional[str] = "UTC"
     last_calendar_sync_at: Optional[datetime] = None
     is_active: bool
@@ -173,6 +185,7 @@ class GoogleCalendarSyncResponse(BaseModel):
 
 class IcalSyncRequest(GoogleCalendarSyncRequest):
     ical_url: Optional[str] = Field(None, max_length=1024)
+    name: Optional[str] = Field(None, max_length=100)
 
 
 # --- Group Schemas ---

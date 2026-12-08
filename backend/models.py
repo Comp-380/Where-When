@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 import secrets
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Date, Time, UniqueConstraint, Float
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, Date, Time, UniqueConstraint, Float
 from sqlalchemy.orm import relationship
 from backend.database import Base
 
@@ -70,6 +70,12 @@ class User(Base):
     )
 
     availabilities = relationship("Availability", back_populates="user", cascade="all, delete-orphan")
+    ical_calendars = relationship(
+        "UserIcalCalendar",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        order_by="UserIcalCalendar.id",
+    )
     group_memberships = relationship("GroupMember", back_populates="user", cascade="all, delete-orphan")
 
     @property
@@ -78,7 +84,7 @@ class User(Base):
 
     @property
     def ical_connected(self) -> bool:
-        return bool(self.ical_url)
+        return bool(self.ical_url or self.ical_calendars)
 
     def __repr__(self):
         return f"<User id={self.id} username='{self.username}' email='{self.email}' is_verified={self.is_verified}>"
@@ -101,6 +107,28 @@ class Availability(Base):
     )
 
     user = relationship("User", back_populates="availabilities")
+
+
+class UserIcalCalendar(Base):
+    __tablename__ = "user_ical_calendars"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(100), nullable=False, default="Calendar")
+    url = Column(String(1024), nullable=True)
+    ics_content = Column(Text, nullable=True)
+    last_synced_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    user = relationship("User", back_populates="ical_calendars")
+
+    @property
+    def source_type(self) -> str:
+        return "url" if self.url else "upload"
 
 
 class Group(Base):
