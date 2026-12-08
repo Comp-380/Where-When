@@ -1673,6 +1673,7 @@ function selectGroupInAvailability(groupId, shouldScroll = false) {
   state.selectedGroup = group;
   if (isSwitchingGroup) {
     state.lastMapPlot = null;
+    pendingMapBounds = null;
     state.activeRecCategory = "food";
     if (recMarkersLayer) recMarkersLayer.clearLayers();
     updateMapCategoryTabsUI("food", "Select a category or click \"Find Activities & Food\" on a slot");
@@ -3460,6 +3461,19 @@ let groupMap = null;
 let meetupPinMarker = null;
 let recMarkersLayer = null;
 let recMarkerByTitle = {};
+let pendingMapBounds = null;
+let groupMapResizeObserver = null;
+
+function syncGroupMapSizeAndBounds() {
+  const mapEl = document.getElementById("group-interactive-map");
+  if (!groupMap || !mapEl || mapEl.offsetWidth <= 0 || mapEl.offsetHeight <= 0) return;
+  groupMap.invalidateSize(false);
+  if (pendingMapBounds && pendingMapBounds.length > 0) {
+    const boundsToFit = pendingMapBounds;
+    pendingMapBounds = null;
+    groupMap.fitBounds(boundsToFit, { padding: [35, 35], maxZoom: 14 });
+  }
+}
 
 function initOrRefreshGroupMap() {
   const mapEl = document.getElementById("group-interactive-map");
@@ -3511,11 +3525,16 @@ function initOrRefreshGroupMap() {
         );
       });
     }
+    if (!groupMapResizeObserver && typeof ResizeObserver !== "undefined") {
+      groupMapResizeObserver = new ResizeObserver(() => {
+        syncGroupMapSizeAndBounds();
+      });
+      groupMapResizeObserver.observe(mapEl);
+    }
   }
 
-  setTimeout(() => {
-    groupMap.invalidateSize();
-  }, 150);
+  syncGroupMapSizeAndBounds();
+  setTimeout(syncGroupMapSizeAndBounds, 150);
 }
 
 function setMeetupPin(lat, lng, labelHtml) {
@@ -4072,7 +4091,16 @@ function plotRecommendationsOnMap(items, midLat, midLon, groupId, pollId, fitVie
   });
 
   if (fitView && bounds.length > 0) {
-    groupMap.fitBounds(bounds, { padding: [35, 35], maxZoom: 14 });
+    const mapEl = document.getElementById("group-interactive-map");
+    if (mapEl && mapEl.offsetWidth > 0 && mapEl.offsetHeight > 0) {
+      pendingMapBounds = null;
+      groupMap.invalidateSize(false);
+      groupMap.fitBounds(bounds, { padding: [35, 35], maxZoom: 14 });
+    } else {
+      pendingMapBounds = bounds;
+    }
+  } else if (fitView) {
+    pendingMapBounds = null;
   }
 }
 
