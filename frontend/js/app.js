@@ -2164,6 +2164,7 @@ async function loadGroupAvailability(groupId) {
     });
     if (!res.ok) throw new Error("Failed to load group availability.");
     const data = await res.json();
+    if (!state.selectedGroup || state.selectedGroup.id !== groupId) return;
     state.currentGroupData = data;
     state.currentGroupPolls = {};
     if (data.polls && Array.isArray(data.polls)) {
@@ -2180,6 +2181,11 @@ async function loadGroupAvailability(groupId) {
     renderMemberFilterChips();
     renderGroupSharedSlots();
     renderGroupIndividualMembers(data.members);
+    if (data.polls && data.polls.length > 0) {
+      switchMapRecCategory(state.activeRecCategory || "food");
+    } else {
+      updateMapCategoryTabsUI(state.activeRecCategory || "food", "No shared hangout slot available yet");
+    }
   } catch (err) {
     if (availSharedSlotsContainer) availSharedSlotsContainer.innerHTML = `<p class="cal-empty-slots" style="color: #f87171;">${err.message}</p>`;
     if (availMembersList) availMembersList.innerHTML = `<p class="cal-empty-slots" style="color: #f87171;">${err.message}</p>`;
@@ -2844,6 +2850,7 @@ window.loadPollRecommendations = async function (category) {
       data = await res.json();
       state.recCache[cacheKey] = data;
     }
+    if (!state.selectedGroup || state.selectedGroup.id !== groupId) return;
 
     renderRecommendationsList(data);
   } catch (err) {
@@ -3721,6 +3728,7 @@ window.switchMapRecCategory = async function (category) {
       data = await res.json();
       state.recCache[cacheKey] = data;
     }
+    if (!state.selectedGroup || state.selectedGroup.id !== groupId) return;
 
     // Apply the same active filters used by the recommendations list
     const rawItems = (data.items || []).slice();
