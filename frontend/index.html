@@ -858,6 +858,44 @@
       color: var(--text-secondary);
       font-weight: 500;
     }
+    .rec-weather-banner {
+      border-radius: var(--radius-sm);
+      padding: 0.55rem 0.85rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.78rem;
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: #bae6fd;
+    }
+    .rec-weather-banner.caution {
+      background: rgba(245, 158, 11, 0.1);
+      border-color: rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+    }
+    .rec-weather-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      border-radius: 999px;
+      padding: 0.15rem 0.5rem;
+      font-size: 0.7rem;
+      font-weight: 600;
+    }
+    .rec-weather-tag.ideal {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .rec-weather-tag.indoor {
+      background: rgba(56, 189, 248, 0.14);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .rec-weather-tag.caution {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
   </style>
 </head>
 <body>
@@ -1910,6 +1948,16 @@
           </div>
         </div>
 
+        <div id="rec-weather-banner" class="rec-weather-banner hidden">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.4rem;">
+            <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
+              <span id="rec-weather-icon" style="font-size: 1rem;">🌤️</span>
+              <span><strong>Hangout Forecast:</strong> <span id="rec-weather-summary">Checking weather...</span></span>
+            </span>
+            <span id="rec-weather-advice-text" style="font-size: 0.73rem; font-weight: 600;"></span>
+          </div>
+        </div>
+
         <!-- Data Source Notice Banner (Live vs Sample Mock Data) -->
         <div id="rec-source-notice" class="hidden" style="border-radius: var(--radius-sm); padding: 0.45rem 0.75rem; margin-bottom: 0.75rem; font-size: 0.75rem; display: flex; align-items: center; gap: 0.5rem;">
           <span id="rec-source-icon" style="font-size: 0.95rem;">🧪</span>
@@ -1951,6 +1999,10 @@
               <label style="display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; color: var(--text-secondary); cursor: pointer; user-select: none;">
                 <input type="checkbox" id="rec-within-limits-check" checked onchange="applyRecFilterChange()" />
                 In All Limits
+              </label>
+              <label style="display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; color: var(--text-secondary); cursor: pointer; user-select: none;" title="Filter out outdoor activities during rain, snow, or extreme temperatures">
+                <input type="checkbox" id="rec-weather-suitable-check" onchange="applyRecFilterChange()" />
+                Weather-Suitable Only
               </label>
             </div>
             <div style="display: flex; align-items: center; gap: 0.45rem;">
@@ -2003,6 +2055,6 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="/static/js/app.js?v=20261117-scrum51-52"></script>
+  <script src="/static/js/app.js?v=20261207-scrum64"></script>
 </body>
 </html>
